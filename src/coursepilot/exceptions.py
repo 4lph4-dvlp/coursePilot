@@ -35,6 +35,16 @@ class BoardCollectionError(CoursePilotError):
     pass
 
 
+class NoCoursesError(CoursePilotError):
+    """Raised when the LMS dashboard lists no course."""
+    pass
+
+
+class WatchRunningError(CoursePilotError):
+    """Raised when a command must not run beside a playing watch."""
+    pass
+
+
 class UnsupportedLmsError(CoursePilotError):
     """Raised when LMS_URL does not serve a Coursemos/Moodle course list (unsupported platform or wrong address)."""
     pass

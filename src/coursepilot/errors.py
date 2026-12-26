@@ -13,12 +13,15 @@ from pydantic import ValidationError
 from coursepilot.exceptions import (
     ActivityCollectionError,
     AuthenticationError,
+    BoardCollectionError,
     ConfigError,
     CourseAccessDeniedError,
     CoursePilotError,
     NavigationTimeoutError,
+    NoCoursesError,
     NotionIntegrationError,
     UnsupportedLmsError,
+    WatchRunningError,
 )
 from coursepilot.report_models import ErrorItem
 
@@ -67,9 +70,11 @@ def safe_cli_error(
     if isinstance(error, ValidationError):
         code = "ConfigError"
         message = _validation_error_message(error)
-    elif isinstance(error, (ConfigError, NotionIntegrationError)):
-        # These raise sites in this repo build messages from key names or
-        # target metadata only, so their own message is already safe to show.
+    elif isinstance(
+        error, (ConfigError, NotionIntegrationError, BoardCollectionError, NoCoursesError, WatchRunningError)
+    ):
+        # These raise sites in this repo build messages from key names, target
+        # metadata or fixed text only, so their own message is already safe to show.
         code = type(error).__name__
         message = str(error)
     elif isinstance(error, AuthenticationError):

@@ -58,7 +58,7 @@ def _fetch_board_modules(client: httpx.Client, course: CourseItem) -> list[Board
     return modules
 
 
-def _iter_board_pages(
+def iter_board_pages(
     client: httpx.Client, mod: BoardModuleInfo, current_user_name: str = ""
 ) -> Iterator[list[BoardPostItem]]:
     """Yields the new posts of each list page until the last page or a page without new posts."""
@@ -191,7 +191,7 @@ def run_board_pipeline(
                     for mod in modules:
                         posts: list[BoardPostItem] = []
                         try:
-                            for page_posts in _iter_board_pages(client, mod, current_user_name):
+                            for page_posts in iter_board_pages(client, mod, current_user_name):
                                 any_board_read = True
                                 posts.extend(page_posts)
                                 if not fetch_all:
@@ -377,7 +377,7 @@ def view_board_article(
 
                 for mod in modules:
                     try:
-                        for posts in _iter_board_pages(client, mod):
+                        for posts in iter_board_pages(client, mod):
                             for p in posts:
                                 if p.post_id == str(post_id_or_bwid) or p.bwid == str(post_id_or_bwid):
                                     target_post = p

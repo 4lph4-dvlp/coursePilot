@@ -8,7 +8,7 @@ import click
 from rich.console import Console
 
 from coursepilot.config import Settings, get_settings
-from coursepilot.errors import exit_code_for, safe_cli_error
+from coursepilot.errors import EXIT_FATAL, EXIT_OK, EXIT_PARTIAL, exit_code_for, safe_cli_error
 from coursepilot.installer import AGENT_SKILL_PATHS, InstallError, install_skill, install_skill_batch
 from coursepilot.notion import NotionSyncEngine
 from coursepilot.notion.client import NotionClient, index_unique_pages_by_title
@@ -1098,6 +1098,37 @@ def progress_command(
         ctx.exit(1)
     else:
         ctx.exit(0)
+
+
+@cli.command("compare")
+@click.option("--detail-id", "detail_ids", type=click.IntRange(min=1), multiple=True, help="이 LMS 번호의 과제 본문도 엽니다. LMS에 열람 기록이 남을 수 있습니다 (여러 번 지정 가능).")
+@click.option("--json", "as_json", is_flag=True, help="표준 JSON 계약(schema_version: 1) 규격으로 결과를 출력합니다.")
+@click.option("--relogin", "relogin", is_flag=True, help="캐시된 세션을 무시하고 새로 로그인합니다.")
+@click.option("--headed", "headed", is_flag=True, help="브라우저 창을 화면에 표시합니다.")
+@click.pass_context
+def compare_command(
+    ctx: click.Context, detail_ids: tuple[int, ...], as_json: bool, relogin: bool, headed: bool
+) -> None:
+    """LMS 활동·게시글과 Notion Scheduler를 비교합니다 (읽기 전용, 어느 쪽도 바꾸지 않습니다)."""
+    from coursepilot.compare import runner
+    from coursepilot.compare.reporter import render_compare_report
+
+    err = Console(stderr=True)
+
+    def _on_progress(msg: str) -> None:
+        err.print(msg, markup=False, highlight=False)
+
+    report = runner.run_compare(
+        detail_ids=tuple(str(module_id) for module_id in detail_ids),
+        relogin=relogin,
+        headful=headed,
+        progress_callback=_on_progress,
+    )
+    if as_json:
+        click.echo(report.model_dump_json(indent=2))
+    else:
+        render_compare_report(report, Console())
+    ctx.exit({"success": EXIT_OK, "partial_success": EXIT_PARTIAL, "error": EXIT_FATAL}[report.status])
 
 
 def _configure_streams() -> None:
