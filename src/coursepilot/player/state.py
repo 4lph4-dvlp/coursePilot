@@ -202,6 +202,44 @@ class WatchStateManager:
         except OSError:
             return False
 
+    def _process_started_at(self, pid: int) -> float | None:
+        """Start time of a process as a timestamp, or None where it cannot be read."""
+        if os.name != "nt":
+            return None
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+            if not kernel32.GetProcessTimes(
+                handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
+            ):
+                return None
+            # FILETIME counts 100 ns steps from 1601-01-01 UTC.
+            return ((created.dwHighDateTime << 32) + created.dwLowDateTime) / 10_000_000 - 11_644_473_600
+        finally:
+            kernel32.CloseHandle(handle)
+
+    def is_watch_running(self) -> bool:
+        """Whether a watch is really playing now; a crashed watch leaves a stale 'running' behind."""
+        state = self.read_state()
+        if not state or state.status != "running" or not self._is_pid_alive(state.pid):
+            return False
+        # A process younger than the last state update is another program that got the same PID.
+        started_at = self._process_started_at(state.pid)
+        return started_at is None or started_at <= state.updated_at.timestamp()
+
     def _terminate_pid(self, pid: int) -> bool:
         """Sends termination signal to the process."""
         if pid <= 0:

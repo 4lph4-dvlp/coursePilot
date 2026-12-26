@@ -1,8 +1,10 @@
 """Unit tests for WatchStateManager and watch state/history persistence."""
 
 import json
+import os
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -164,3 +166,31 @@ def test_stop_running_process_inactive(tmp_path: Path, monkeypatch):
     final_state = manager.read_state()
     assert final_state is not None
     assert final_state.status == "stopped"
+
+
+def _exited_pid() -> int:
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait(timeout=10)
+    return child.pid
+
+
+def test_watch_is_running_only_while_its_process_lives(tmp_path: Path):
+    manager = WatchStateManager(cache_dir=tmp_path)
+    assert manager.is_watch_running() is False
+
+    manager.write_state(WatchState(status="running", pid=os.getpid()))
+    assert manager.is_watch_running() is True
+
+    manager.write_state(WatchState(status="completed", pid=os.getpid()))
+    assert manager.is_watch_running() is False
+
+    manager.write_state(WatchState(status="running", pid=_exited_pid()))
+    assert manager.is_watch_running() is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="process start time is read on Windows only")
+def test_crashed_watch_does_not_count_when_another_process_took_its_pid(tmp_path: Path):
+    manager = WatchStateManager(cache_dir=tmp_path)
+    before_this_process = datetime.now() - timedelta(days=30)
+    manager.write_state(WatchState(status="running", pid=os.getpid(), updated_at=before_this_process))
+    assert manager.is_watch_running() is False
