@@ -303,3 +303,14 @@ def test_transform_undated_completed_lecture_is_excluded(sample_course):
     )
     assert len(tasks) == 0
 
+
+@pytest.mark.parametrize(("text", "day"), [
+    ("제출 기한: 2026-10-08 24:00", 8), ("제출 마감: 10월 8일 24:00까지", 8), ("2월 30일 23:59까지", None),
+])
+def test_impossible_date_in_the_text_does_not_end_the_whole_run(sample_course, text, day):
+    assess = AssessmentItem(
+        course_id="10101", item_id="9009", item_type=AssessmentType.ASSIGNMENT, title="예시 보고서",
+        status=SubmissionStatus.NOT_ATTEMPTED, description_text=text,
+    )
+    tasks = transform_to_sync_tasks([sample_course], {}, {"10101": [assess]}, mappings={})
+    assert [(t.due_date.day, t.due_date.hour) if t.due_date else None for t in tasks] == [(day, 23) if day else None]

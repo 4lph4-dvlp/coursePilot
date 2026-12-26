@@ -555,6 +555,29 @@ def test_unreadable_detail_is_an_error_and_is_still_needed(tmp_path, answer):
     assert [c.status for c in report.courses] == ["error"]
 
 
+@pytest.mark.parametrize(("text", "due"), [
+    ("제출 기한: 2026-10-08 24:00", datetime(2026, 10, 8, 23, 59, 59, tzinfo=KST)), ("2월 30일 23:59까지", None),
+])
+def test_impossible_time_in_the_text_costs_nothing(tmp_path, text, due):
+    report = World(tmp_path, {**UNDATED, REPORT_URL: assignment_page(f"<p>{text}</p>")}).compare(detail_ids=["23"])
+    assert (set(_by_key(report)), len(report.posts), report.errors) == ({"21", "22", "23", "24"}, 3, [])
+    assert (_by_key(report)["23"].due_date, _by_key(report)["23"].detail.due_date_from_text) == (due, due is not None)
+
+
+def test_failed_detail_costs_only_the_detail(tmp_path):
+    """A half-read assignment page must not change what the lists say."""
+    def fail_half_way(item, *_, **__):
+        item.description_text, item.due_date = "제출 기한: 2026-10-08 18:00", NOW
+        raise ValueError("예시")
+
+    world = World(tmp_path, {**UNDATED, REPORT_URL: assignment_page(DESCRIPTION)})
+    with patch("coursepilot.compare.collector.enrich_assessment_detail", fail_half_way):
+        report = world.compare(detail_ids=["23"])
+    item = _by_key(report)["23"]
+    assert (len(report.items), len(report.posts), item.due_date, item.detail, item.needs_detail) == (4, 3, None, None, True)
+    assert [e.module_id for e in report.errors] == ["23"]
+
+
 # --- Summary ----------------------------------------------------------------
 
 

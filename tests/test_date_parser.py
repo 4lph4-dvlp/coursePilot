@@ -125,3 +125,23 @@ def test_parse_twelve_hour_edges():
     assert not fb
     assert dt == datetime(2026, 10, 1, 12, 30, 0, tzinfo=KST)
 
+
+@pytest.mark.parametrize("text", [
+    "2026-10-08 24:00", "2026년 10월 8일 24:00", "8 10월 2026, 24:00",
+])
+def test_hour_24_closes_the_named_day(text):
+    assert parse_lms_date(text) == (datetime(2026, 10, 8, 23, 59, 59, tzinfo=KST), False)
+
+
+@pytest.mark.parametrize("text", ["10월 8일 24:00", "10-08 24:00"])
+def test_hour_24_without_a_year_closes_the_named_day(text):
+    parsed, _ = parse_lms_date(text)
+    assert (parsed.month, parsed.day, parsed.hour, parsed.minute) == (10, 8, 23, 59)
+
+
+@pytest.mark.parametrize("text", [
+    "2026-02-30 23:59", "2026년 2월 30일 23:59", "2월 30일 23:59", "02-30 23:59", "30 2월 2026, 23:59",
+    "2026-10-08 24:30", "2026-10-08 25:00", "2026-10-08 23:60", "2026-13-01 10:00",
+])
+def test_impossible_date_is_no_date(text):
+    assert parse_lms_date(text) == (None, False)

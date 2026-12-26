@@ -219,7 +219,7 @@ class CourseCollector:
                 continue
             detail = None
             if assessment.item_type == AssessmentType.ASSIGNMENT and assessment.item_id in self._detail_ids:
-                detail = self._read_detail(assessment)
+                assessment, detail = self._read_detail(assessment)
             submission = in_list.get(assessment.item_id)
             self._add(
                 ActivityType(assessment.item_type.value),
@@ -247,22 +247,23 @@ class CourseCollector:
             raise ActivityCollectionError("목록에 번호를 알 수 없는 활동이 있습니다.")
         return [item for item in items if item.item_id.isdigit()]
 
-    def _read_detail(self, assignment: AssessmentItem) -> AssignmentDetail | None:
-        """Opens one assignment page, which the LMS may record as a view."""
+    def _read_detail(self, assignment: AssessmentItem) -> tuple[AssessmentItem, AssignmentDetail | None]:
+        """Opens one assignment page, which the LMS may record as a view; a failure leaves the assignment as listed."""
         if not assignment.is_available:
-            return None
+            return assignment, None
         with self._reading("과제 본문", module_id=assignment.item_id):
             html = fetch_lms_page(self._client, assignment.url)
             if not BeautifulSoup(html, "lxml").select_one("body[id^='page-mod-assign-']"):
                 raise ActivityCollectionError("과제 화면이 아닙니다.")
-            enrich_assessment_detail(assignment, html, base_url=assignment.url)
-            task = self._task(transform_assessment_to_task, assignment)
-            return AssignmentDetail(
-                description=assignment.description_text,
-                attachments=[DetailAttachment(**a.model_dump()) for a in assignment.attachments],
-                due_date_from_text=assignment.due_date is None and task.due_date is not None,
+            enriched = assignment.model_copy()
+            enrich_assessment_detail(enriched, html, base_url=assignment.url)
+            task = self._task(transform_assessment_to_task, enriched)
+            return enriched, AssignmentDetail(
+                description=enriched.description_text,
+                attachments=[DetailAttachment(**a.model_dump()) for a in enriched.attachments],
+                due_date_from_text=enriched.due_date is None and task.due_date is not None,
             )
-        return None
+        return assignment, None
 
     def _collect_posts(self, html: str) -> None:
         boards = extract_board_modules(html, self._course.url)

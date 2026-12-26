@@ -24,6 +24,7 @@ def parse_lms_date(
     """Parses various LMS date-time formats into a KST datetime object.
 
     If parsing succeeds, returns (datetime, False).
+    A date that does not exist (2월 30일, 25:00) returns (None, False); 24:00 is the end of its day.
     If all patterns fail and fallback_week + term_start_date are provided,
     returns (sunday_fallback_datetime, True).
     Otherwise returns (None, False).
@@ -60,16 +61,7 @@ def parse_lms_date(
     )
     if m1:
         y, m, d, hh, mm, ss = m1.groups()
-        dt = datetime(
-            int(y),
-            int(m),
-            int(d),
-            int(hh),
-            int(mm),
-            int(ss or 0),
-            tzinfo=KST,
-        )
-        return dt, False
+        return _kst_datetime(y, m, d, hh, mm, ss), False
 
     # Pattern 2: YYYY년 M월 D일 [weekday] [AM/PM/오전/오후] HH:MM(:SS)? [AM/PM/오전/오후]
     m2 = re.search(
@@ -81,16 +73,7 @@ def parse_lms_date(
         y, m, d, am_pm1, hh, mm, ss, am_pm2 = m2.groups()
         am_pm = am_pm1 or am_pm2
         hour = _adjust_12_hour(int(hh), am_pm)
-        dt = datetime(
-            int(y),
-            int(m),
-            int(d),
-            hour,
-            int(mm),
-            int(ss or 0),
-            tzinfo=KST,
-        )
-        return dt, False
+        return _kst_datetime(y, m, d, hour, mm, ss), False
 
     # Pattern 3: M월 D일 HH:MM(:SS)?
     m3 = re.search(
@@ -99,16 +82,7 @@ def parse_lms_date(
     )
     if m3:
         m, d, hh, mm, ss = m3.groups()
-        dt = datetime(
-            current_year,
-            int(m),
-            int(d),
-            int(hh),
-            int(mm),
-            int(ss or 0),
-            tzinfo=KST,
-        )
-        return dt, False
+        return _kst_datetime(current_year, m, d, hh, mm, ss), False
 
     # Pattern 4: MM[-./]DD HH:MM(:SS)?
     m4 = re.search(
@@ -117,16 +91,7 @@ def parse_lms_date(
     )
     if m4:
         m, d, hh, mm, ss = m4.groups()
-        dt = datetime(
-            current_year,
-            int(m),
-            int(d),
-            int(hh),
-            int(mm),
-            int(ss or 0),
-            tzinfo=KST,
-        )
-        return dt, False
+        return _kst_datetime(current_year, m, d, hh, mm, ss), False
 
     # Pattern 5: Moodle long-form [Weekday[,]] D M월|Month YYYY[,] [AM/PM/오전/오후] H:MM[:SS] [AM/PM/오전/오후]
     m5 = re.search(
@@ -150,19 +115,21 @@ def parse_lms_date(
         if month is not None:
             am_pm = am_pm1 or am_pm2
             hour = _adjust_12_hour(int(hh), am_pm)
-            dt = datetime(
-                int(y),
-                month,
-                int(d),
-                hour,
-                int(mm),
-                int(ss or 0),
-                tzinfo=KST,
-            )
-            return dt, False
+            return _kst_datetime(y, month, d, hour, mm, ss), False
 
     # All direct patterns failed -> attempt fallback
     return _apply_fallback(fallback_week, term_start_date)
+
+
+def _kst_datetime(year, month, day, hour, minute, second) -> datetime | None:
+    """Builds the KST time, or None for a date that does not exist; 24:00 closes the day it names."""
+    values = [int(value or 0) for value in (year, month, day, hour, minute, second)]
+    if values[3:] == [24, 0, 0]:
+        values[3:] = [23, 59, 59]
+    try:
+        return datetime(*values, tzinfo=KST)
+    except ValueError:
+        return None
 
 
 _ENGLISH_MONTHS: dict[str, int] = {
