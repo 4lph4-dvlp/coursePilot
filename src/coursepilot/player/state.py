@@ -236,9 +236,12 @@ class WatchStateManager:
         state = self.read_state()
         if not state or state.status != "running" or not self._is_pid_alive(state.pid):
             return False
-        # A process younger than the last state update is another program that got the same PID.
         started_at = self._process_started_at(state.pid)
-        return started_at is None or started_at <= state.updated_at.timestamp()
+        if started_at is None:
+            # Windows lets us open a watch of the same user, so this is a system process with its old PID.
+            return os.name != "nt"
+        # A process younger than the last state update is another program that got the same PID.
+        return started_at <= state.updated_at.timestamp()
 
     def _terminate_pid(self, pid: int) -> bool:
         """Sends termination signal to the process."""

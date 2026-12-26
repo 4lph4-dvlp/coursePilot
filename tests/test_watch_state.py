@@ -194,3 +194,15 @@ def test_crashed_watch_does_not_count_when_another_process_took_its_pid(tmp_path
     before_this_process = datetime.now() - timedelta(days=30)
     manager.write_state(WatchState(status="running", pid=os.getpid(), updated_at=before_this_process))
     assert manager.is_watch_running() is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="process start time is read on Windows only")
+def test_a_process_windows_does_not_let_us_open_is_not_our_watch(tmp_path: Path, monkeypatch):
+    """After a restart the stale PID can belong to a system service, which would block every comparison."""
+    manager = WatchStateManager(cache_dir=tmp_path)
+    manager.write_state(WatchState(status="running", pid=99999))
+    monkeypatch.setattr(manager, "_is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(manager, "_process_started_at", lambda pid: None)
+    assert manager.is_watch_running() is False
+    monkeypatch.setattr("coursepilot.player.state.os.name", "posix")
+    assert manager.is_watch_running() is True
