@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 
 from coursepilot.compare.models import CompareItem, SchedulerChange, SchedulerMatch
 from coursepilot.domain.models import SyncTask
+from coursepilot.notion.client import is_read_by_sync
 from coursepilot.notion.deduplicator import PageIndex
 from coursepilot.notion.models import ExistingPage
 from coursepilot.scraper.date_parser import KST
@@ -49,13 +50,16 @@ def _changes(item: CompareItem, task: SyncTask | None, page: ExistingPage) -> li
 
 
 def match_scheduler_pages(
-    collected: list[tuple[CompareItem, SyncTask | None]], pages: list[ExistingPage]
+    collected: list[tuple[CompareItem, SyncTask | None]], pages: list[ExistingPage], now: datetime
 ) -> None:
     """Sets `scheduler` of every item with the identity rules of `sync`.
 
-    A title that several activities share cannot tell which of them a page belongs to.
+    An LMS address finds any page. A title finds only the pages that sync reads, because courses
+    repeat their titles every term. A title that several activities share cannot tell which of
+    them a page belongs to.
     """
-    index = PageIndex([page for page in pages if page.title])
+    titled = [page for page in pages if page.title]
+    index = PageIndex(titled, title_pages=[page for page in titled if is_read_by_sync(page, now)])
     title_counts = Counter(task.title for _, task in collected if task)
     for item, task in collected:
         title = task.title if task else ""

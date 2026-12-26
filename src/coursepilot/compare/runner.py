@@ -123,7 +123,7 @@ def _run(
         errors.append(CompareError(**safe_cli_error(error, scope="notion").model_dump()))
         source = SchedulerSource(status="unavailable")
     else:
-        match_scheduler_pages(collected, pages)
+        match_scheduler_pages(collected, pages, now)
         source = SchedulerSource(status="ok", page_count=len(pages))
         untitled = sum(not page.title for page in pages)
         if untitled:

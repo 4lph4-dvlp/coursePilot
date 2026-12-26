@@ -1,7 +1,7 @@
 """CoursePilot compatibility facade for the independent Scheduler transport."""
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import time
 from typing import Any
 
@@ -15,6 +15,7 @@ from notion_scheduler.schema import (
 )
 
 from coursepilot.config import Settings, get_settings
+from coursepilot.domain.models import TaskStatus
 from coursepilot.exceptions import (
     NotionAuthenticationError,
     NotionPermissionError,
@@ -58,6 +59,16 @@ def _coursepilot_error(error: SchedulerError) -> Exception:
     return NotionTransportError("Notion API 요청을 완료하지 못했습니다. 잠시 후 다시 시도하세요." + request_note)
 
 
+def _sync_cutoff(now: datetime) -> date:
+    return (now.astimezone(KST) - timedelta(days=90)).date()
+
+
+def is_read_by_sync(page: ExistingPage, now: datetime) -> bool:
+    """Whether the filter of `query_existing_pages` lets this page through."""
+    recent = page.due_date is not None and page.due_date.date() >= _sync_cutoff(now)
+    return recent or page.status != TaskStatus.COMPLETED
+
+
 class NotionClient:
     """Preserve the CoursePilot interface while the package owns all SDK calls."""
 
@@ -96,8 +107,7 @@ class NotionClient:
     def query_existing_pages(
         self, data_source_id: str, *, now: datetime | None = None
     ) -> list[ExistingPage]:
-        current = now or datetime.now(KST)
-        cutoff = (current.astimezone(KST) - timedelta(days=90)).date().isoformat()
+        cutoff = _sync_cutoff(now or datetime.now(KST)).isoformat()
         predicate = {
             "or": [
                 {"property": "DueDate", "date": {"on_or_after": cutoff}},
@@ -111,12 +121,12 @@ class NotionClient:
         return [mapper.parse_existing_page(page) for page in pages]
 
     def query_all_pages(self, data_source_id: str) -> list[ExistingPage]:
-        """Every page in any status, without the recent-or-open filter that sync uses."""
+        """Every page in any status, for reading only: without the filter of sync and with options the user added."""
         try:
             pages = self._client.query_pages(data_source_id)
         except SchedulerError as error:
             raise _coursepilot_error(error) from None
-        return [mapper.parse_existing_page(page) for page in pages]
+        return [mapper.parse_existing_page(page, strict=False) for page in pages]
 
     def create_page(self, data_source_id: str, properties: dict[str, Any]) -> dict[str, Any]:
         try:

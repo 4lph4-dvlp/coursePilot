@@ -23,7 +23,9 @@ SCHEMA = {
 }
 
 
-def raw_page(page_id: str, title: str, *, due: str | None = None, status: str = "시작 전", url: str = "") -> dict:
+def raw_page(
+    page_id: str, title: str, *, due: str | None = None, status: str = "시작 전", url: str = "", priority: str = ""
+) -> dict:
     """One page as the Notion API returns it; `url` is the LMS link that sync writes into the memo."""
     return {
         "id": page_id,
@@ -31,6 +33,7 @@ def raw_page(page_id: str, title: str, *, due: str | None = None, status: str = 
             "이름": {"title": [{"plain_text": title}] if title else []},
             "DueDate": {"date": {"start": due} if due else None},
             "상태": {"status": {"name": status}},
+            "우선순위": {"select": {"name": priority} if priority else None},
             "메모": {"rich_text": [{"plain_text": f"LMS 바로가기: {url}"}] if url else []},
         },
     }

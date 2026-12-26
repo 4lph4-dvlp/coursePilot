@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from coursepilot.config import Settings
-from coursepilot.exceptions import ConfigError, NotionTransportError
+from coursepilot.exceptions import ConfigError, NotionSchemaError, NotionTransportError
 from coursepilot.notion.client import NotionClient
 from coursepilot.notion.reader import read_scheduler_pages
 from tests.scheduler_fakes import ReadOnlySdk, WriteAttempted, raw_page
@@ -56,3 +56,23 @@ def test_failed_read_is_an_error():
     client.query_all_pages.side_effect = NotionTransportError("예시 실패")
     with pytest.raises(NotionTransportError):
         read_scheduler_pages(SETTINGS, client=client)
+
+
+def test_options_that_the_user_added_do_not_hide_the_scheduler():
+    pages = [raw_page("p1", "개인 일", status="보류"), raw_page("p2", "다른 일", priority="나중에"), raw_page("p3", "예시", priority="🔴 긴급 (P1)")]
+    read = read_scheduler_pages(SETTINGS, client=_client(ReadOnlySdk(pages)))
+    assert [(p.page_id, p.status, p.priority) for p in read] == [("p1", "보류", None), ("p2", "시작 전", None), ("p3", "시작 전", "P1")]
+
+
+@pytest.mark.parametrize("page", [raw_page("p1", "개인 일", status="보류"), raw_page("p1", "개인 일", priority="나중에")], ids=["status", "priority"])
+def test_sync_still_refuses_options_it_does_not_know(page):
+    """sync writes the priority, so it must not take an unknown one for an empty one."""
+    with pytest.raises(ValueError):
+        _client(ReadOnlySdk([page])).query_existing_pages("source-1")
+
+
+def test_schema_is_checked_before_any_page_is_read():
+    sdk = ReadOnlySdk(PAGES)
+    with patch.dict("tests.scheduler_fakes.SCHEMA", {"상태": {"type": "select", "select": {"options": []}}}), pytest.raises(NotionSchemaError):
+        read_scheduler_pages(SETTINGS, client=_client(sdk))
+    assert "data_sources.query" not in {call for call, _ in sdk.calls}

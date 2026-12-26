@@ -56,12 +56,28 @@ def _serialization_schema() -> dict[str, Any]:
     }
 
 
-def _parse_priority(value: str | None) -> TaskPriority | None:
+def _parse_priority(value: str | None, strict: bool) -> TaskPriority | None:
     if not value:
         return None
     if value in NOTION_LABEL_PRIORITIES:
         return NOTION_LABEL_PRIORITIES[value]
-    return TaskPriority(value)
+    try:
+        return TaskPriority(value)
+    except ValueError:
+        if strict:
+            raise
+        return None
+
+
+def _parse_status(value: str | None, strict: bool) -> TaskStatus | str | None:
+    if not value:
+        return None
+    try:
+        return TaskStatus(value)
+    except ValueError:
+        if strict:
+            raise
+        return value
 
 
 def validate_scheduler_schema(properties: dict[str, Any]) -> None:
@@ -81,17 +97,21 @@ def parse_page_title(page: dict[str, Any]) -> str:
     return plain_text(properties.get("이름", {}).get("title"))
 
 
-def parse_existing_page(page: dict[str, Any]) -> ExistingPage:
-    """Normalize one raw Notion page into the stable existing-page DTO."""
+def parse_existing_page(page: dict[str, Any], *, strict: bool = True) -> ExistingPage:
+    """Normalize one raw Notion page into the stable existing-page DTO.
+
+    `strict=False` accepts options the user added: such a status stays as its text and such a
+    priority is None. It is for reading only, because sync would overwrite a priority of None.
+    """
     neutral = parse_page(page)
     return ExistingPage(
         page_id=neutral.page_id,
         title=neutral.title,
         due_date=_parse_date({"start": neutral.due_date} if neutral.due_date else None),
         due_date_has_time="T" in (neutral.due_date or "T"),
-        priority=_parse_priority(neutral.priority),
+        priority=_parse_priority(neutral.priority, strict),
         memo=neutral.memo,
-        status=TaskStatus(neutral.status) if neutral.status else None,
+        status=_parse_status(neutral.status, strict),
         plan_date=_parse_date({"start": neutral.plan_date} if neutral.plan_date else None),
     )
 

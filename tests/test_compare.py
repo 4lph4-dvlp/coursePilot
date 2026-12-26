@@ -463,6 +463,34 @@ def test_undated_introduction_video_can_still_be_found_by_address(tmp_path):
     assert (match.state, match.page_id, match.changes) == ("registered", "p1", [])
 
 
+def test_a_page_with_an_option_of_the_user_costs_nothing(tmp_path):
+    pages = [raw_page("p1", "개인 일", status="보류", priority="나중에"), raw_page("p2", REPORT_TITLE, status="보류")]
+    report = World(tmp_path, scheduler=pages).compare()
+    match = _by_key(report)["23"].scheduler
+    assert (report.status, match.state, match.status) == ("success", "registered", "보류")
+
+
+OLD = "2026-07-02"
+RECENT = "2026-07-03"
+
+
+@pytest.mark.parametrize(("due", "status", "state"), [
+    (OLD, "완료", "not_registered"), (RECENT, "완료", "registered"), (OLD, "시작 전", "registered"), (OLD, "폐기", "registered"), (None, "완료", "not_registered"),
+], ids=["old-finished", "recent-finished", "old-open", "old-discarded", "undated-finished"])
+def test_a_title_is_looked_up_only_among_the_pages_sync_sees(tmp_path, due, status, state):
+    """Courses repeat titles such as "1주차 1차시 강의 시청" every term, and sync does not read old finished pages."""
+    assert _scheduler_of(tmp_path, [raw_page("p1", REPORT_TITLE, due=due, status=status)]).state == state
+
+
+def test_an_old_finished_page_is_still_found_by_its_address_and_never_blocks_a_new_one(tmp_path):
+    other = f"{HOST}/mod/assign/view.php?id=99"
+    pages = [raw_page("p1", REPORT_TITLE, due=OLD, status="완료", url=other), raw_page("p2", REPORT_TITLE, due="2026-10-01")]
+    assert _scheduler_of(tmp_path, pages).page_id == "p2"
+    (tmp_path / "second").mkdir()
+    match = _scheduler_of(tmp_path / "second", [raw_page("p1", REPORT_TITLE, due=OLD, status="완료", url=REPORT_URL)])
+    assert (match.state, match.matched_by, match.page_id) == ("registered", "url", "p1")
+
+
 def test_scheduler_page_without_a_title_is_skipped_with_a_notice(tmp_path):
     report = World(tmp_path, scheduler=[raw_page("p1", "", url=REPORT_URL)]).compare()
     assert _by_key(report)["23"].scheduler.state == "not_registered"

@@ -41,13 +41,17 @@ class PageMatch:
 
 
 class PageIndex:
-    """Existing pages by LMS source and by exact title; the source decides before the title."""
+    """Existing pages by LMS source and by exact title; the source decides before the title.
 
-    def __init__(self, pages: list[ExistingPage]) -> None:
+    `title_pages` limits which pages a title can find; without it that is all of them.
+    """
+
+    def __init__(self, pages: list[ExistingPage], title_pages: list[ExistingPage] | None = None) -> None:
         self.by_title: dict[str, list[ExistingPage]] = defaultdict(list)
         self.by_source: dict[str, list[ExistingPage]] = defaultdict(list)
-        for page in pages:
+        for page in pages if title_pages is None else title_pages:
             self.by_title[page.title].append(page)
+        for page in pages:
             source = _memo_source(page.memo)
             if source:
                 self.by_source[source].append(page)
