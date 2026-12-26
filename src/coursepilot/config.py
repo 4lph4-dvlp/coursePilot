@@ -1,5 +1,6 @@
 """Configuration module using Pydantic Settings."""
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -39,7 +40,11 @@ def resolve_data_path(requested: Path) -> Path:
 
 
 def resolve_env_files() -> tuple[Path, ...]:
-    """Resolve environment files, loading Notion Scheduler configs before CoursePilot local config."""
+    """Resolve environment files from lowest to highest priority (a later file wins).
+
+    Discovered Notion Scheduler files come first, then the file the user names in
+    NOTION_SCHEDULER_ENV, and CoursePilot's own .env last.
+    """
     try:
         from notion_scheduler import default_env_paths
 
@@ -51,9 +56,10 @@ def resolve_env_files() -> tuple[Path, ...]:
             home / ".notionScheduler.env",
             home / ".config" / "notionScheduler" / ".env",
         ]
-    files = [p for p in notion_files if p != (DATA_ROOT / ".env")]
-    files.append(DATA_ROOT / ".env")
-    return tuple(files)
+    explicit = os.getenv("NOTION_SCHEDULER_ENV")
+    top = [Path(explicit)] if explicit else []
+    top.append(DATA_ROOT / ".env")
+    return tuple([p for p in notion_files if p not in top] + top)
 
 
 class Settings(BaseSettings):

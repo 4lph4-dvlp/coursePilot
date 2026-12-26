@@ -1,6 +1,10 @@
 """Tests for configuration loader (CONF-01)."""
 
+import os
 from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 from coursepilot.config import DATA_ROOT, Settings, get_settings, resolve_data_root, resolve_output_dir
 
@@ -219,3 +223,86 @@ def test_notion_config_inherited_from_notion_scheduler_env(tmp_path: Path, monke
     assert settings.notion_token == "inherited_notion_token"
     assert settings.notion_database_id == "inherited_db_id"
     assert settings.is_notion_configured is True
+
+
+@pytest.fixture
+def fake_home(tmp_path: Path, monkeypatch) -> Path:
+    """A home folder that already holds a notionScheduler .env, as on a real machine."""
+    home = tmp_path / "fake-home"
+    (home / ".notionScheduler").mkdir(parents=True)
+    (home / ".notionScheduler" / ".env").write_text(
+        "NOTION_TOKEN=home_token\nNOTION_DATABASE_ID=home_db\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr("coursepilot.config.DATA_ROOT", home / ".coursepilot")
+    return home
+
+
+def test_explicit_scheduler_env_wins_over_home_file(tmp_path: Path, monkeypatch, fake_home):
+    explicit = tmp_path / "explicit.env"
+    explicit.write_text("NOTION_TOKEN=explicit_token\n", encoding="utf-8")
+    monkeypatch.setenv("NOTION_SCHEDULER_ENV", str(explicit))
+
+    settings = Settings()
+    assert settings.notion_token == "explicit_token"
+    assert settings.notion_database_id == "home_db"
+
+
+def test_explicit_scheduler_env_works_without_scheduler_package(tmp_path: Path, monkeypatch, fake_home):
+    explicit = tmp_path / "explicit.env"
+    explicit.write_text("NOTION_TOKEN=explicit_token\n", encoding="utf-8")
+    monkeypatch.setenv("NOTION_SCHEDULER_ENV", str(explicit))
+    monkeypatch.setitem(sys.modules, "notion_scheduler", None)
+
+    assert Settings().notion_token == "explicit_token"
+
+
+def test_own_env_wins_over_explicit_scheduler_env(tmp_path: Path, monkeypatch, fake_home):
+    explicit = tmp_path / "explicit.env"
+    explicit.write_text("NOTION_TOKEN=explicit_token\n", encoding="utf-8")
+    monkeypatch.setenv("NOTION_SCHEDULER_ENV", str(explicit))
+    (fake_home / ".coursepilot").mkdir()
+    (fake_home / ".coursepilot" / ".env").write_text("NOTION_TOKEN=own_token\n", encoding="utf-8")
+
+    assert Settings().notion_token == "own_token"
+
+
+def test_plain_settings_are_empty_inside_a_test():
+    """No fixture is requested on purpose: isolation must hold for every test."""
+    settings = Settings()
+    loaded = {
+        name
+        for name in ("lms_url", "lms_username", "lms_password", "notion_token", "notion_database_id")
+        if getattr(settings, name)
+    }
+    # Names only: a leaked value must never reach the test output.
+    assert loaded == set()
+
+
+@pytest.mark.parametrize("source", ["home", "own", "process", "explicit", "cwd"])
+def test_real_settings_cannot_reach_a_test(tmp_path: Path, source: str):
+    """Run the test above in a child pytest whose machine is full of (fake) settings."""
+    leaked = "LMS_USERNAME=leaked-user\nNOTION_TOKEN=leaked-token\n"
+    home, cwd, elsewhere = tmp_path / "home", tmp_path / "cwd", tmp_path / "elsewhere"
+    for folder in (home / ".notionScheduler", home / ".coursepilot", cwd, elsewhere):
+        folder.mkdir(parents=True)
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    if source == "home":
+        (home / ".notionScheduler" / ".env").write_text(leaked, encoding="utf-8")
+    elif source == "own":
+        (home / ".coursepilot" / ".env").write_text(leaked, encoding="utf-8")
+    elif source == "cwd":
+        (cwd / ".env").write_text(leaked, encoding="utf-8")
+    elif source == "explicit":
+        (elsewhere / "explicit.env").write_text(leaked, encoding="utf-8")
+        env["NOTION_SCHEDULER_ENV"] = str(elsewhere / "explicit.env")
+    else:
+        env.update(LMS_USERNAME="leaked-user", NOTION_TOKEN="leaked-token")
+
+    target = f"{Path(__file__).resolve()}::test_plain_settings_are_empty_inside_a_test"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", target],
+        cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+    )
+    assert result.returncode == 0, result.stdout[-1500:]

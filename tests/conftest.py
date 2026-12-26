@@ -1,8 +1,27 @@
 """Shared Pytest fixtures for CoursePilot tests."""
 
-import pytest
+import os
 from pathlib import Path
-from coursepilot.config import Settings, get_settings
+import tempfile
+
+import pytest
+
+# CoursePilot resolves its data folder from the home folder at import time, so the real
+# home folder has to be replaced before anything from coursepilot is imported.
+_TEST_HOME = tempfile.TemporaryDirectory(prefix="coursepilot-test-home-")
+os.environ["HOME"] = os.environ["USERPROFILE"] = _TEST_HOME.name
+
+from coursepilot.config import Settings, get_settings  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch):
+    """No test may load settings from the real home, the working folder or the process environment."""
+    for key in list(os.environ):
+        if key.lower() in Settings.model_fields or key.upper() == "NOTION_SCHEDULER_ENV":
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(_TEST_HOME.name)
+    monkeypatch.setattr("coursepilot.config._settings_instance", None)
 
 
 @pytest.fixture
