@@ -1,6 +1,6 @@
 """`compare` puts LMS activities, board posts and Scheduler pages side by side and changes nothing."""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from coursepilot.compare import runner
+from coursepilot.compare.matching import is_due_today
 from coursepilot.compare.runner import run_compare
 from coursepilot.config import Settings
 from coursepilot.exceptions import CoursePilotError
@@ -357,6 +358,13 @@ def test_due_today_follows_the_seoul_calendar_day(tmp_path, closes, today):
     assert items["21"].due_today is today
 
 
+def test_due_today_does_not_depend_on_the_time_zone_of_the_values():
+    due = datetime(2026, 10, 1, 1, 0, tzinfo=KST)
+    late_evening = datetime(2026, 9, 30, 20, 0, tzinfo=timezone.utc)
+    assert is_due_today(due.astimezone(timezone.utc), late_evening) is True
+    assert is_due_today(due - timedelta(hours=2), late_evening) is False
+
+
 def test_an_overdue_activity_is_not_a_failure(tmp_path):
     report = World(tmp_path, _with(activity("vod", 21, "예시 영상", done=False, closes="2026-09-01 23:59:00"))).compare()
     assert (report.status, report.items[0].completed) == ("success", False)
@@ -398,6 +406,19 @@ def test_completion_report_whose_rows_cannot_be_read_is_an_error(tmp_path):
     refused = completion_report().replace("<tbody>", '<tbody><tr><td colspan="4">볼 권한이 없습니다.</td></tr>')
     report = World(tmp_path, {REPORT: refused}).compare()
     assert ([c.status for c in report.courses], len(report.items)) == (["error"], 4)
+
+
+def test_an_activity_the_lists_would_miss_is_an_error(tmp_path):
+    stray = f'<p><a href="{HOST}/mod/assign/view.php?id=77">따로 놓인 과제</a></p>'
+    report = World(tmp_path, {SECTIONS: COURSE.replace("</body>", f"{stray}</body>")}).compare()
+    assert ([c.status for c in report.courses], report.items) == (["error"], [])
+
+
+def test_a_course_without_activities_or_posts_still_counts_as_read(tmp_path):
+    second = {f"{HOST}/course/view.php?id=2": course_page(section(1, BOARDS[2]))}
+    second[f"{HOST}/mod/assign/index.php?id=2"], second[f"{HOST}/mod/quiz/index.php?id=2"] = NO_ASSIGNMENTS, NO_QUIZZES
+    report = World(tmp_path, {**second, HOME: 500}, courses=2).compare()
+    assert (report.status, report.items, report.posts, [c.status for c in report.courses]) == ("partial_success", [], [], ["error", "ok"])
 
 
 def test_no_readable_course_is_an_error(tmp_path):
@@ -619,6 +640,36 @@ def test_posts_of_later_pages_are_listed(tmp_path):
     assert [p.title for p in report.posts if p.board_id == "11"] == ["새 글", "옛 글"]
 
 
+def test_only_web_addresses_are_reported(tmp_path):
+    """A caller may show these fields as links."""
+    script = "javascript:alert(1)//view.php?id="
+    video = VIDEO.replace(f"{HOST}/mod/vod/view.php?id=21", f"{script}21")
+    pages = {
+        **UNDATED, SECTIONS: UNDATED[SECTIONS].replace(VIDEO, video), REPORT_URL: assignment_page(DESCRIPTION, ATTACHMENT.replace(HOST, "javascript:alert(1)//")),
+        NOTICE: PAGES[NOTICE].replace("https://example.invalid/mod/ubboard/article.php", "javascript:alert(1)//article.php"),
+    }
+    report = World(tmp_path, pages, scheduler=[raw_page("p1", "내 제목", url=f"{HOST}/mod/vod/view.php?id=21")]).compare(detail_ids=["23"])
+    items = _by_key(report)
+    assert (items["21"].url, items["21"].scheduler.state) == (f"{HOST}/mod/vod/view.php?id=21", "registered")
+    assert ([a.url for a in items["23"].detail.attachments], report.posts[0].post_id, report.posts[0].url) == ([""], "101", "")
+    assert "javascript:" not in report.model_dump_json()
+
+
+def test_board_the_student_cannot_open_is_told(tmp_path):
+    locked = activity("ubboard", 14, "조별 게시판", link=False)
+    world = World(tmp_path, {SECTIONS: COURSE.replace(BOARDS[2], BOARDS[2] + locked)})
+    report = world.compare()
+    assert (report.status, len(report.posts)) == ("success", 3)
+    assert [n.code for n in report.notices] == ["BOARD_NOT_AVAILABLE"]
+    assert "예시 과목" in report.notices[0].message and "조별 게시판" in report.notices[0].message
+
+
+def test_a_course_whose_only_board_is_locked_is_no_failure(tmp_path):
+    pages = {**_with(), SECTIONS: course_page(section(5, activity("ubboard", 14, "조별 게시판", link=False), MATERIAL))}
+    report = World(tmp_path, pages).compare()
+    assert (report.status, report.errors, [n.code for n in report.notices]) == ("success", [], ["BOARD_NOT_AVAILABLE"])
+
+
 def test_course_without_a_board_is_an_error_but_keeps_its_activities(tmp_path):
     report = World(tmp_path, {**_with(), SECTIONS: course_page(section(5, VIDEO))}).compare()
     assert [i.key for i in report.items] == ["21"]
@@ -671,11 +722,30 @@ def test_detail_is_refused_for_anything_but_a_listed_assignment(tmp_path, module
 
 
 def test_detail_of_an_assignment_that_is_not_open_is_an_error(tmp_path):
+    """Such an assignment does not ask for its detail, and its unknown deadline is not a removed one."""
     pages = {**_with(activity("assign", 23, "예시 보고서", link=False)), ASSIGN: assign_index()}
-    world = World(tmp_path, pages)
+    world = World(tmp_path, pages, scheduler=[raw_page("p1", REPORT_TITLE, due="2026-10-08")])
     report = world.compare(detail_ids=["23"])
+    item = _by_key(report)["23"]
+    assert (item.is_available, item.needs_detail, item.scheduler.state, item.scheduler.changes) == (False, False, "registered", [])
     assert REPORT_URL not in world.requested
     assert [(e.code, e.module_id) for e in report.errors] == [("DETAIL_NOT_AVAILABLE", "23")]
+
+
+@pytest.mark.parametrize("address", [ASSIGN, HOME], ids=["index", "course"])
+def test_detail_of_a_number_that_could_not_be_looked_up_is_not_called_missing(tmp_path, address):
+    report = World(tmp_path, {address: 500}).compare(detail_ids=["23"])
+    assert [(e.code, e.module_id) for e in report.errors if e.module_id] == [("DETAIL_NOT_READ", "23")]
+
+
+def test_files_the_student_handed_in_are_not_attachments(tmp_path):
+    handed_in = "".join(
+        f'<a href="{HOST}/pluginfile.php/1/{area}/3/mine.hwp">내 파일.hwp</a>'
+        for area in ("assignsubmission_file/submission_files", "assignfeedback_editpdf/download")
+    )
+    page = assignment_page(DESCRIPTION, ATTACHMENT).replace("</body>", f"<table><tr><td>{handed_in}</td></tr></table></body>")
+    item = _by_key(World(tmp_path, {**UNDATED, REPORT_URL: page}).compare(detail_ids=["23"]))["23"]
+    assert [a.filename for a in item.detail.attachments] == ["예시 양식.pdf"]
 
 
 @pytest.mark.parametrize("answer", [LOGIN_PAGE, UNKNOWN_PAGE, 500], ids=["login", "unknown", "500"])

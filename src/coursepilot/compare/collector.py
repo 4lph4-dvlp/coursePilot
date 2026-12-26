@@ -31,13 +31,14 @@ from coursepilot.errors import safe_cli_error
 from coursepilot.exceptions import ActivityCollectionError, BoardCollectionError
 from coursepilot.materials.downloader import fetch_course_page, fetch_lms_page
 from coursepilot.progress.models import ActivityType
+from coursepilot.report_models import ReportNotice
 from coursepilot.scraper.assessment_parser import (
     enrich_assessment_detail,
     merge_section_assessments,
     parse_assessment_list,
     validate_assessment_index,
 )
-from coursepilot.scraper.board_parser import extract_board_modules
+from coursepilot.scraper.board_parser import extract_board_modules, locked_board_titles
 from coursepilot.scraper.course_sections import CourseActivity, other_activity_titles, parse_course_activities
 from coursepilot.scraper.lecture_parser import (
     is_empty_ublogs_report,
@@ -59,6 +60,11 @@ from coursepilot.scraper.models import (
 logger = logging.getLogger(__name__)
 
 _SUBMITTED = (SubmissionStatus.SUBMITTED, SubmissionStatus.GRADED)
+
+
+def _web_url(url: str, otherwise: str = "") -> str:
+    """The address if it is a web address; a caller may show it as a link."""
+    return url if url.lower().startswith(("http://", "https://")) else otherwise
 
 
 class CourseCollector:
@@ -88,6 +94,8 @@ class CourseCollector:
         self.items: list[tuple[CompareItem, SyncTask | None]] = []
         self.posts: list[ComparePost] = []
         self.errors: list[CompareError] = []
+        self.notices: list[ReportNotice] = []
+        self.assignments_read = False
 
     @contextmanager
     def _reading(self, what: str, **where: str) -> Iterator[None]:
@@ -139,7 +147,10 @@ class CourseCollector:
             **self._identity,
             week_number=activity.stated_week if activity else source.week_number,
             title=activity.title if activity else source.title,
-            url=activity.url if activity else source.url,
+            url=_web_url(
+                activity.url if activity else source.url,
+                f"{self._base_url}/mod/{activity.module_type}/view.php?id={module_id}" if activity else "",
+            ),
             start_date=source.start_date,
             due_date=due_date,
             due_today=is_due_today(due_date, self._now),
@@ -150,7 +161,9 @@ class CourseCollector:
                 list=in_list,
                 submission_status=submission.value if submission else None,
             ),
-            needs_detail=kind == ActivityType.ASSIGNMENT and due_date is None and detail is None,
+            needs_detail=(
+                kind == ActivityType.ASSIGNMENT and source.is_available and due_date is None and detail is None
+            ),
             detail=detail,
         )
         self.items.append((item, task))
@@ -200,6 +213,7 @@ class CourseCollector:
             with self._reading("과제 목록" if module == "assign" else "퀴즈 목록"):
                 listed += self._read_index(item_type, module)
                 read_types.add(item_type)
+        self.assignments_read = AssessmentType.ASSIGNMENT in read_types
         in_list = {a.item_id: a.status for a in listed if a.status_known}
 
         for assessment in merge_section_assessments(listed, html, self._course):
@@ -248,15 +262,26 @@ class CourseCollector:
             task = self._task(transform_assessment_to_task, enriched)
             return enriched, AssignmentDetail(
                 description=enriched.description_text,
-                attachments=[DetailAttachment(**a.model_dump()) for a in enriched.attachments],
+                attachments=[
+                    DetailAttachment(filename=a.filename, url=_web_url(a.url), filesize=a.filesize)
+                    for a in enriched.attachments
+                ],
                 due_date_from_text=enriched.due_date is None and task.due_date is not None,
             )
         return assignment, None
 
     def _collect_posts(self, html: str) -> None:
         boards = extract_board_modules(html, self._course.url)
+        locked = locked_board_titles(html)
+        if locked:
+            self.notices.append(
+                ReportNotice(
+                    code="BOARD_NOT_AVAILABLE",
+                    message=f"{self._course.clean_name}: 아직 열 수 없는 게시판이 있어 그 글은 뺐습니다: {', '.join(locked)}",
+                )
+            )
         with self._reading("게시판"):
-            if not boards:
+            if not boards and not locked:
                 raise BoardCollectionError("강의실에서 게시판을 찾지 못했습니다.")
         for board in boards:
             with self._reading("게시판", board_id=board.module_id):
@@ -271,7 +296,7 @@ class CourseCollector:
                             title=post.title,
                             author=post.author,
                             created_at=post.created_at,
-                            url=post.url,
+                            url=_web_url(post.url),
                             is_secret=post.is_secret,
                             is_answered=post.is_answered,
                         )

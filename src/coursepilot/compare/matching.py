@@ -8,6 +8,7 @@ from coursepilot.domain.models import SyncTask
 from coursepilot.notion.client import is_read_by_sync
 from coursepilot.notion.deduplicator import PageIndex
 from coursepilot.notion.models import ExistingPage
+from coursepilot.progress.models import ActivityType
 from coursepilot.scraper.date_parser import KST
 
 DUE_DATE_TOLERANCE = timedelta(minutes=1)
@@ -42,8 +43,9 @@ def _changes(item: CompareItem, task: SyncTask | None, page: ExistingPage) -> li
     changes = []
     if task and task.title != page.title:
         changes.append(SchedulerChange(field="title", scheduler=page.title, lms=task.title))
-    # While needs_detail is set the deadline may be written in the text, so nothing is known to differ.
-    if not item.needs_detail and not _same_deadline(page, item.due_date):
+    # The deadline may be written in the text of an assignment that was not opened, so nothing is known to differ.
+    unknown = item.type == ActivityType.ASSIGNMENT and item.due_date is None and item.detail is None
+    if not unknown and not _same_deadline(page, item.due_date):
         lms = item.due_date.isoformat() if item.due_date else None
         changes.append(SchedulerChange(field="due_date", scheduler=_page_due(page), lms=lms))
     return changes

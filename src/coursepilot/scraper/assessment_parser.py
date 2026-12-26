@@ -245,7 +245,8 @@ def enrich_assessment_detail(
 
         for a in attach_links:
             href = a.get("href", "")
-            if not href:
+            # Files the student handed in and feedback files are on the same page.
+            if not href or re.search(r"/assign(?:submission|feedback)_", href):
                 continue
             text = a.get_text(strip=True)
             if not text:

@@ -7,7 +7,9 @@ from coursepilot.scraper.assessment_parser import (
     enrich_assessment_detail,
     parse_assessment_list,
     scrape_course_assessments,
+    validate_assessment_index,
 )
+from coursepilot.exceptions import ActivityCollectionError
 from coursepilot.scraper.date_parser import KST
 from coursepilot.scraper.models import (
     AssessmentItem,
@@ -15,6 +17,7 @@ from coursepilot.scraper.models import (
     CourseItem,
     SubmissionStatus,
 )
+from tests.lms_pages import HOST, assign_index, assign_row
 
 
 @pytest.fixture
@@ -254,3 +257,14 @@ def test_enrich_assessment_detail_marks_hidden_grade_quiz_as_submitted():
     enriched = enrich_assessment_detail(item, detail_html, base_url="https://lxp.kau.ac.kr")
     assert enriched.status == SubmissionStatus.SUBMITTED
     assert enriched.is_overdue is False
+
+
+@pytest.mark.parametrize("html", [
+    assign_index(assign_row(23, "예시 보고서"), "<tr><td>1</td><td></td><td><a href=\"view.php?id=24\">다른 칸의 과제</a></td><td>-</td><td>-</td></tr>"),
+    assign_index("<tr><td>1</td><td></td><td>2026-10-01 23:59</td><td>제출 안 함</td><td>-</td></tr>"),
+    "<html><body><p>점검 중</p></body></html>",
+], ids=["link-not-parsed", "rows-without-items", "no-table"])
+def test_index_that_was_not_fully_parsed_is_an_error(html):
+    items = parse_assessment_list(html, course_id="1", item_type=AssessmentType.ASSIGNMENT, base_url=f"{HOST}/mod/assign/index.php?id=1")
+    with pytest.raises(ActivityCollectionError):
+        validate_assessment_index(html, items)

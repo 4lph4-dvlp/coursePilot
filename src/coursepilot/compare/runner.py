@@ -124,7 +124,7 @@ def _run(
     collected = [entry for collector in collectors for entry in collector.items]
     errors = [error for collector in collectors for error in collector.errors]
     errors += _refused_details(detail_ids, collectors)
-    notices: list[ReportNotice] = []
+    notices = [notice for collector in collectors for notice in collector.notices]
 
     progress("Notion Scheduler 조회 중")
     try:
@@ -153,7 +153,9 @@ def _refused_details(detail_ids: set[str], collectors: list[CourseCollector]) ->
     errors = []
     for module_id in sorted(detail_ids):
         item = items.get(module_id)
-        if item is None:
+        if item is None and not all(collector.assignments_read for collector in collectors):
+            code, message = "DETAIL_NOT_READ", "과제 목록을 읽지 못한 과목이 있어 이 번호를 찾지 못했습니다."
+        elif item is None:
             code, message = "DETAIL_NOT_FOUND", "수집한 활동 가운데 이 번호가 없습니다."
         elif item.type != ActivityType.ASSIGNMENT:
             code, message = "DETAIL_NOT_ASSIGNMENT", "과제만 본문을 열 수 있습니다."

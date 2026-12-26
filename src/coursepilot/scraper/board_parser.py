@@ -39,6 +39,29 @@ def classify_board_type(title: str, custom_name: str | None = None) -> BoardType
     return BoardType.OTHER
 
 
+def _board_activities(soup: BeautifulSoup) -> list[Tag]:
+    return soup.find_all(
+        lambda tag: tag.name == "li"
+        and any(cls == "activity" for cls in tag.get("class", []))
+        and any(
+            cls in ("ubboard", "modtype_ubboard", "forum", "modtype_forum")
+            for cls in tag.get("class", [])
+        )
+    )
+
+
+def locked_board_titles(html: str) -> list[str]:
+    """Titles of the boards that a course page shows without a link, because the student cannot open them yet."""
+    titles = []
+    for act in _board_activities(BeautifulSoup(html, "lxml")):
+        name = act.select_one(".instancename, .activityname, .activitytitle")
+        if not act.select_one("a[href]"):
+            for hidden in name.select(".accesshide") if name else []:
+                hidden.decompose()
+            titles.append((name.get_text(" ", strip=True) if name else "") or "이름을 알 수 없는 게시판")
+    return titles
+
+
 def extract_board_modules(html: str, base_url: str) -> list[BoardModuleInfo]:
     """Discovers Coursemos board modules (ubboard, forum) on a course homepage."""
     if not html or not html.strip():
@@ -48,17 +71,7 @@ def extract_board_modules(html: str, base_url: str) -> list[BoardModuleInfo]:
     modules: list[BoardModuleInfo] = []
     seen_module_ids: set[str] = set()
 
-    # Locate activity items for ubboard and forum
-    activities = soup.find_all(
-        lambda tag: tag.name == "li"
-        and any(cls == "activity" for cls in tag.get("class", []))
-        and any(
-            cls in ("ubboard", "modtype_ubboard", "forum", "modtype_forum")
-            for cls in tag.get("class", [])
-        )
-    )
-
-    for act in activities:
+    for act in _board_activities(soup):
         a_el = act.find("a", href=re.compile(r"/mod/(?:ubboard|forum)/view\.php", re.I))
         if not a_el:
             a_el = act.find("a")
