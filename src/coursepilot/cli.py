@@ -8,7 +8,7 @@ import click
 from rich.console import Console
 
 from coursepilot.config import Settings, get_settings
-from coursepilot.errors import EXIT_FATAL, EXIT_OK, EXIT_PARTIAL, exit_code_for, safe_cli_error
+from coursepilot.errors import EXIT_FATAL, EXIT_OK, EXIT_PARTIAL, error_text, exit_code_for, safe_cli_error
 from coursepilot.installer import AGENT_SKILL_PATHS, InstallError, install_skill, install_skill_batch
 from coursepilot.notion import NotionSyncEngine
 from coursepilot.notion.client import NotionClient, index_unique_pages_by_title
@@ -945,7 +945,7 @@ def _handle_board_command(
                 progress_callback=_on_progress,
             )
         except Exception as e:
-            err.print(f"[오류] 게시글 조회 실패: {e}", markup=False, highlight=False)
+            err.print(f"[오류] 게시글 조회 실패: {error_text(e)}", markup=False, highlight=False)
             ctx.exit(2)
 
         if as_json:
@@ -971,7 +971,7 @@ def _handle_board_command(
             progress_callback=_on_progress,
         )
     except Exception as e:
-        err.print(f"[오류] 게시판 조회 실패: {e}", markup=False, highlight=False)
+        err.print(f"[오류] 게시판 조회 실패: {error_text(e)}", markup=False, highlight=False)
         ctx.exit(2)
 
     if as_json:
@@ -1072,7 +1072,7 @@ def progress_command(
             progress_callback=_on_progress,
         )
     except Exception as e:
-        err.print(f"[오류] 진척도 집계 실패: {e}", markup=False, highlight=False)
+        err.print(f"[오류] 진척도 집계 실패: {error_text(e)}", markup=False, highlight=False)
         ctx.exit(2)
 
     if as_json:

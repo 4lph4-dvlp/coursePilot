@@ -4,6 +4,8 @@ import json
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 from click.testing import CliRunner
+import httpx
+import pytest
 
 from coursepilot.board.models import (
     BoardAttachmentItem,
@@ -246,3 +248,14 @@ def test_cli_board_exit_codes():
         res = runner.invoke(cli, ["board"])
         assert res.exit_code == 2
         assert "게시판 조회 실패" in res.output or "게시판 조회 실패" in res.stderr
+
+
+@pytest.mark.parametrize("args", [["board", "--json"], ["board", "--view", "5"], ["progress", "--json"]])
+def test_failed_command_never_prints_an_address(args):
+    request = httpx.Request("GET", "https://sso.invalid/login?ticket=TICKETVALUE")
+    error = httpx.HTTPStatusError(f"403 for {request.url}", request=request, response=httpx.Response(403, request=request))
+    with patch("coursepilot.board.runner.run_board_pipeline", side_effect=error), patch(
+        "coursepilot.board.runner.view_board_article", side_effect=error
+    ), patch("coursepilot.cli.run_progress_pipeline", side_effect=error):
+        result = CliRunner().invoke(cli, args)
+    assert (result.exit_code, "403" in result.output, "TICKETVALUE" in result.output) == (2, True, False)

@@ -18,6 +18,7 @@ from coursepilot.board.models import (
 )
 from coursepilot.exceptions import BoardCollectionError
 from coursepilot.scraper.board_parser import (
+    board_page_count,
     classify_board_type,
     extract_board_modules,
     parse_board_article_page,
@@ -493,17 +494,26 @@ def test_parse_grid_qna_uses_comment_count_as_answer_state():
 def test_parse_grid_with_an_extra_column():
     """Six columns with a header must follow the header, not the old six-column Q&A guess."""
     html = grid_list(grid_post("분류 있는 글", bwid="9")).replace(
-        '<div class="grid-cell grid-cell-subject">', '<div class="grid-cell grid-cell-category">분류</div><div class="grid-cell grid-cell-subject">'
+        '<div class="grid-cell grid-cell-writer">', '<div class="grid-cell grid-cell-category">분류</div><div class="grid-cell grid-cell-writer">'
     )
     posts = _parse(html)
     assert [(p.bwid, p.title, p.author) for p in posts] == [("9", "분류 있는 글", "예시교수")]
 
 
+def _one_cell(text: str, *, above: str = "") -> str:
+    """The older table with one row that spans all columns."""
+    return (
+        '<table class="ubboard_table"><thead><tr><th>번호</th><th>제목</th></tr></thead>'
+        f'<tbody>{above}<tr><td colspan="2">{text}</td></tr></tbody></table>'
+    )
+
+
 @pytest.mark.parametrize("html", [
     grid_list(EMPTY_ROW),
-    """<table class="ubboard_table"><thead><tr><th>번호</th><th>제목</th></tr></thead>
-       <tbody><tr><td colspan="2">등록된 게시글이 없습니다.</td></tr></tbody></table>""",
-], ids=["grid", "table"])
+    _one_cell("등록된 게시글이 없습니다."),
+    _one_cell("작성된 글이 존재하지 않습니다."),
+    _one_cell("There are no posts."),
+], ids=["grid", "table", "table-other-words", "table-english"])
 def test_board_that_says_it_is_empty_has_no_posts(html: str):
     assert _parse(html) == []
 
@@ -515,7 +525,15 @@ def test_board_that_says_it_is_empty_has_no_posts(html: str):
     grid_list('<div class="grid-row"><div class="grid-cell">모르는 칸</div></div>'),
     "<table class='ubboard_table'><thead><tr><th>번호</th><th>제목</th></tr></thead></table>",
     "<table class='minicalendar'><tr><th>월</th><th>화</th></tr><tr><td>1</td><td>2</td></tr></table>",
-], ids=["blank", "new-layout", "no-rows", "unknown-row", "table-no-rows", "unrelated-table"])
+    grid_list(EMPTY_ROW.replace("등록된 게시글이 없습니다.", "열람 권한이 없습니다.")),
+    _one_cell("이 게시판을 볼 권한이 없습니다."),
+    _one_cell("게시글을 볼 권한이 없습니다."),
+    _one_cell("Nothing to display"),
+    _one_cell(""),
+    "<table class='generaltable'><tr><td>서버 점검</td><td>10:00-12:00</td></tr></table>",
+    "<table class='table-hover'><thead><tr><th>항목</th><th>시간</th></tr></thead><tbody><tr><td>서버 점검</td><td>10:00-12:00</td></tr></tbody></table>",
+], ids=["blank", "new-layout", "no-rows", "unknown-row", "table-no-rows", "unrelated-table", "grid-refusal", "refusal", "post-refusal",
+        "other-notice", "blank-row", "generaltable", "other-columns"])
 def test_unrecognised_board_list_is_an_error_not_an_empty_board(html: str):
     with pytest.raises(BoardCollectionError):
         _parse(html)
@@ -524,3 +542,80 @@ def test_unrecognised_board_list_is_an_error_not_an_empty_board(html: str):
 def test_pinned_posts_survive_an_empty_marker_below_them():
     posts = _parse(grid_list(grid_post("고정 안내", bwid="21", pinned=True), EMPTY_ROW))
     assert [p.title for p in posts] == ["고정 안내"]
+
+
+def test_pinned_posts_survive_an_empty_marker_in_the_older_table():
+    pinned = '<tr><td>공지</td><td><a href="/mod/ubboard/article.php?bwid=21">고정 안내</a></td></tr>'
+    assert [p.title for p in _parse(_one_cell("등록된 게시글이 없습니다.", above=pinned))] == ["고정 안내"]
+
+
+# --- Standard Moodle forums --------------------------------------------------
+
+
+def _forum(body: str) -> str:
+    return f'<html><body id="page-mod-forum-view"><div id="region-main">{body}</div></body></html>'
+
+
+FORUM_LIST = _forum("""
+  <table class="table discussion-list"><thead><tr><th></th><th>토론</th><th>시작한 사람</th><th>답글</th></tr></thead><tbody>
+    <tr class="discussion" data-discussionid="7"><td><a href="#">별표</a></td>
+      <th class="topic"><div><a href="https://example.invalid/mod/forum/discuss.php?d=7">예시 토론</a></div></th>
+      <td class="author"><div class="author-info"><div class="mb-1 text-truncate">예시교수</div>
+        <div><time data-timestamp="1">2026년 9월 7일</time></div></div></td>
+      <td class="replies">2</td></tr>
+  </tbody></table>""")
+OLD_FORUM_LIST = _forum("""
+  <table class="forumheaderlist"><thead><tr><th class="header topic">토론 주제</th><th class="header author" colspan="2">시작한 사람</th></tr></thead>
+    <tbody><tr class="discussion r0"><td class="topic starter"><a href="discuss.php?d=7">예시 토론</a></td>
+      <td class="picture"><a href="/user/view.php?id=1"><img alt=""></a></td><td class="author"><a href="/user/view.php?id=1">예시교수</a></td>
+      <td class="replies"><a href="discuss.php?d=7">2</a></td></tr></tbody></table>""")
+
+
+@pytest.mark.parametrize(("html", "created_at"), [(FORUM_LIST, "2026년 9월 7일"), (OLD_FORUM_LIST, "")], ids=["current", "older"])
+def test_parse_forum_discussions(html, created_at):
+    posts = parse_board_list_page(
+        html, "https://example.invalid/mod/forum/view.php?id=1", board_id="1", board_type=BoardType.QNA, current_user_name="예시교수"
+    )
+    assert [(p.post_id, p.bwid, p.title, p.author, p.created_at) for p in posts] == [("7", "7", "예시 토론", "예시교수", created_at)]
+    assert posts[0].url == "https://example.invalid/mod/forum/discuss.php?d=7"
+    assert (posts[0].is_answered, posts[0].is_my_question, posts[0].is_secret) == (True, True, False)
+
+
+@pytest.mark.parametrize("html", [
+    _forum('<div class="forumnodiscuss">이 포럼에는 토론 주제가 없습니다</div>'),
+    _forum('<div class="alert alert-info">There are no discussion topics yet in this forum</div>'),
+], ids=["older", "current"])
+def test_forum_that_says_it_is_empty_has_no_posts(html):
+    assert _parse(html) == []
+
+
+@pytest.mark.parametrize("html", [
+    _forum(""),
+    _forum('<div class="alert alert-danger">이 포럼의 토론을 볼 권한이 없습니다.</div>'),
+    FORUM_LIST.replace("</tbody>", '<tr class="discussion"><td class="topic">예시 토론</td></tr></tbody>'),
+], ids=["blank", "refusal", "row-without-a-link"])
+def test_unrecognised_forum_is_an_error(html):
+    with pytest.raises(BoardCollectionError):
+        _parse(html)
+
+
+# --- Paging ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("html", "count"), [
+    (grid_list(grid_post("글", bwid="1"), pages=3), 3), (grid_list(EMPTY_ROW), 1), ("<table class='ubboard_table'></table>", 1),
+    ('<ul class="pagination"><li><a href="#">1</a></li></ul>', 1),
+], ids=["total", "one", "no-paging", "one-link"])
+def test_board_page_count(html, count):
+    assert board_page_count(html) == count
+
+
+@pytest.mark.parametrize("html", [
+    grid_list(grid_post("글", bwid="1"), pages=3).replace('<span class="total">3</span>', '<span class="total">3쪽</span>'),
+    '<div class="ubboard"><div class="page-info"><span class="total">3쪽</span></div></div>',
+    grid_list(grid_post("글", bwid="1"), pages=3).replace('<span class="total">3</span>', ""),
+    '<ul class="pagination"><li><a href="#">1</a></li><li><a href="view.php?f=1&amp;p=1">2</a></li></ul>',
+], ids=["not-a-number", "not-a-number-and-no-links", "no-total", "forum-links"])
+def test_unknown_number_of_pages_is_an_error(html):
+    with pytest.raises(BoardCollectionError):
+        board_page_count(html)

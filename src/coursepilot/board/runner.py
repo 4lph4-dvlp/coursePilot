@@ -22,6 +22,7 @@ from coursepilot.board.read_state import BoardReadStateManager
 from coursepilot.board.text_converter import extract_summary_preview
 from coursepilot.config import Settings, get_settings, resolve_output_dir
 from coursepilot.course_mapping import load_course_mappings
+from coursepilot.errors import safe_cli_error
 from coursepilot.exceptions import BoardCollectionError
 from coursepilot.materials.downloader import (
     download_material_file,
@@ -61,7 +62,7 @@ def _fetch_board_modules(client: httpx.Client, course: CourseItem) -> list[Board
 def iter_board_pages(
     client: httpx.Client, mod: BoardModuleInfo, current_user_name: str = ""
 ) -> Iterator[list[BoardPostItem]]:
-    """Yields the new posts of each list page until the last page or a page without new posts."""
+    """Yields the new posts of each list page up to the last; an unread page raises after the pages before it."""
     seen: set[tuple[str, str, str]] = set()
     page_no = last_page = 1
     while page_no <= last_page:
@@ -82,9 +83,9 @@ def iter_board_pages(
                 seen.add(key)
                 new_posts.append(post)
         if page_no > 1 and not new_posts:
-            return
+            raise BoardCollectionError(f"게시판 {last_page}쪽 가운데 {page_no}쪽에 새 글이 없어 그 앞까지만 읽었습니다.")
         yield new_posts
-        last_page = board_page_count(html)
+        last_page = max(last_page, board_page_count(html))
         page_no += 1
 
 
@@ -92,7 +93,7 @@ def _board_error(course: CourseItem, error: Exception, **where: str) -> dict:
     return {
         "course_id": course.course_id,
         "course_name": course.clean_name,
-        "error": str(error),
+        "error": safe_cli_error(error, scope="course").message,
         **where,
     }
 
@@ -197,7 +198,7 @@ def run_board_pipeline(
                                 if not fetch_all:
                                     break
                         except Exception as e:
-                            logger.warning(f"Error fetching board {mod.module_id}: {e}")
+                            logger.warning(f"Error fetching board {mod.module_id}: {type(e).__name__}")
                             errors.append(_board_error(course, e, board_id=mod.module_id))
 
                         # Attach is_read from local state
@@ -245,7 +246,7 @@ def run_board_pipeline(
                                         p.is_read = True
                                     except Exception as ex:
                                         logger.debug(
-                                            f"Failed to fetch detail for post {p.post_id}: {ex}"
+                                            f"Failed to fetch detail for post {p.post_id}: {type(ex).__name__}"
                                         )
                                         errors.append(
                                             _board_error(
@@ -288,7 +289,7 @@ def run_board_pipeline(
                     )
 
                 except Exception as e:
-                    logger.warning(f"Error fetching boards for course {course.clean_name}: {e}")
+                    logger.warning(f"Error fetching boards for course {course.clean_name}: {type(e).__name__}")
                     errors.append(_board_error(course, e))
     finally:
         client.close()
@@ -360,6 +361,7 @@ def view_board_article(
 
             target_post: BoardPostItem | None = None
             found_course = None
+            unread: list[str] = []
 
             # Search candidate courses for the target post
             for course in candidate_courses:
@@ -372,7 +374,7 @@ def view_board_article(
                 try:
                     modules = _fetch_board_modules(client, course)
                 except Exception as e:
-                    logger.debug(f"Failed searching course {course.clean_name}: {e}")
+                    unread.append(safe_cli_error(e, scope="course").message)
                     continue
 
                 for mod in modules:
@@ -386,12 +388,15 @@ def view_board_article(
                             if target_post:
                                 break
                     except Exception as e:
-                        logger.debug(f"Failed searching board {mod.module_id}: {e}")
+                        unread.append(safe_cli_error(e, scope="course").message)
                     if target_post:
                         break
 
             if not target_post or not found_course:
-                raise ValueError(f"게시글 ID 또는 번호 '{post_id_or_bwid}'를 찾을 수 없습니다.")
+                message = f"게시글 ID 또는 번호 '{post_id_or_bwid}'를 찾을 수 없습니다."
+                if unread:
+                    message += " 읽지 못한 게시판이 있습니다: " + " / ".join(dict.fromkeys(unread))
+                raise ValueError(message)
 
             # Fetch full article details
             if not target_post.url:
@@ -432,7 +437,7 @@ def view_board_article(
                         att.saved_path = str(saved_path)
                         att.filesize = size
                     except Exception as e:
-                        logger.warning(f"Failed to download attachment {att.filename}: {e}")
+                        logger.warning(f"Failed to download attachment {att.filename}: {type(e).__name__}")
 
             return target_post
 

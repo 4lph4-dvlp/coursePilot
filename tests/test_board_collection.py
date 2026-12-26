@@ -35,6 +35,9 @@ NOTICE_ONLY = _course_page((11, "공지사항"))
 BOTH = _course_page((11, "공지사항"), (12, "질의응답"))
 
 
+SECRET_ADDRESS = "https://sso.invalid/login?ticket=TICKETVALUE"
+
+
 class Lms:
     """A fake LMS: known addresses answer with a page or a status code, the rest with 404."""
 
@@ -56,10 +59,12 @@ class Lms:
         if self.valid_session and f"MoodleSession={self.valid_session}" not in request.headers.get("cookie", ""):
             return httpx.Response(200, text=LOGIN_PAGE)
         page = self.pages.get(str(request.url), 404)
+        if isinstance(page, str) and page.startswith("https://"):
+            return httpx.Response(302, headers={"location": page})
         return httpx.Response(page) if isinstance(page, int) else httpx.Response(200, text=page)
 
     def call(self, function, *args, **kwargs):
-        client = httpx.Client(transport=httpx.MockTransport(self._answer), cookies={"MoodleSession": "old"})
+        client = httpx.Client(transport=httpx.MockTransport(self._answer), cookies={"MoodleSession": "old"}, follow_redirects=True)
         course = CourseItem(course_id="1", raw_name="예시 과목", clean_name="예시 과목", url=HOME)
         with patch.object(runner, "SessionManager") as manager, patch.object(
             runner, "get_authenticated_httpx_client", return_value=client
@@ -181,8 +186,29 @@ def test_without_all_only_the_first_page_is_read(tmp_path):
 def test_all_stops_when_a_page_repeats(tmp_path):
     same = grid_list(grid_post("같은 글", bwid="1"), pages=9)
     lms = Lms(tmp_path, {HOME: NOTICE_ONLY, NOTICE: same, **{f"{NOTICE}&page={n}": same for n in range(2, 10)}})
-    assert _titles(lms.report(fetch_all=True)) == ["같은 글"]
+    report = lms.report(fetch_all=True)
+    assert _titles(report) == ["같은 글"]
     assert lms.requested == [HOME, NOTICE, f"{NOTICE}&page=2"]
+    assert [e["board_id"] for e in report.errors] == ["11"]
+
+
+@pytest.mark.parametrize(("page", "old", "new"), [
+    (1, '<span class="total">3</span>', '<span class="total">3쪽</span>'), (2, '<span class="total">3</span>', ""),
+], ids=["total-with-a-unit", "later-page-without-a-total"])
+def test_all_never_stops_early_without_an_error(tmp_path, page, old, new):
+    pages = _numbered_pages(3)
+    address = NOTICE if page == 1 else f"{NOTICE}&page={page}"
+    pages[address] = pages[address].replace(old, new)
+    report = Lms(tmp_path, pages).report(fetch_all=True)
+    assert _titles(report) == [f"{n}쪽 글" for n in range(1, page + 1)]
+    assert [e["board_id"] for e in report.errors] == ["11"]
+
+
+def test_all_reads_on_when_a_later_page_shows_no_paging(tmp_path):
+    pages = _numbered_pages(3)
+    pages[f"{NOTICE}&page=2"] = grid_list(grid_post("2쪽 글", bwid="2"), page=2, pages=1)
+    report = Lms(tmp_path, pages).report(fetch_all=True)
+    assert (_titles(report), report.errors) == (["1쪽 글", "2쪽 글", "3쪽 글"], [])
 
 
 def test_all_reports_a_board_longer_than_the_page_limit(tmp_path, monkeypatch):
@@ -204,3 +230,29 @@ def test_all_keeps_the_pages_read_before_a_failure(tmp_path):
 def test_single_post_view_searches_later_pages(tmp_path):
     lms = Lms(tmp_path, {**_numbered_pages(3), ARTICLE.format(3): ARTICLE_PAGE})
     assert lms.call(view_board_article, "3").title == "3쪽 글"
+
+
+@pytest.mark.parametrize("address", [HOME, NOTICE, ARTICLE.format(5)], ids=["course", "board", "post"])
+def test_error_shows_the_status_but_never_the_address(tmp_path, capfd, caplog, address):
+    """A redirect to a login service can carry a ticket in its address, and the report may be forwarded."""
+    pages = {HOME: NOTICE_ONLY, NOTICE: grid_list(grid_post("새 안내", bwid="5")), ARTICLE.format(5): ARTICLE_PAGE, SECRET_ADDRESS: 403}
+    report = Lms(tmp_path, {**pages, address: SECRET_ADDRESS}).report(detail=True)
+    assert len(report.errors) == 1 and "403" in report.errors[0]["error"]
+    output = capfd.readouterr()
+    for text in (report.model_dump_json(), output.out, output.err, caplog.text):
+        assert "TICKETVALUE" not in text and "sso.invalid" not in text
+
+
+@pytest.mark.parametrize(("pages", "reason"), [
+    ({HOME: LOGIN_PAGE}, "--relogin"), ({HOME: NOTICE_ONLY, NOTICE: LOGIN_PAGE}, "--relogin"), ({HOME: NOTICE_ONLY, NOTICE: SECRET_ADDRESS, SECRET_ADDRESS: 403}, "403"),
+], ids=["login-course", "login-board", "refused-board"])
+def test_single_post_view_says_what_could_not_be_read(tmp_path, pages, reason):
+    with pytest.raises(ValueError, match="'5'를 찾을 수 없습니다") as caught:
+        Lms(tmp_path, pages).call(view_board_article, "5")
+    assert reason in str(caught.value) and "TICKETVALUE" not in str(caught.value)
+
+
+def test_single_post_view_of_an_unknown_number_has_no_other_reason(tmp_path):
+    with pytest.raises(ValueError) as caught:
+        Lms(tmp_path, {HOME: NOTICE_ONLY, NOTICE: grid_list(EMPTY_ROW)}).call(view_board_article, "5")
+    assert str(caught.value) == "게시글 ID 또는 번호 '5'를 찾을 수 없습니다."

@@ -1,5 +1,6 @@
 """Allowlist and exit-code unit coverage for safe_cli_error / exit_code_for (D-12, D-14)."""
 
+import httpx
 from pydantic import ValidationError
 
 from coursepilot.config import Settings
@@ -98,3 +99,12 @@ def test_auth_message_mentions_lms_url():
     item = safe_cli_error(auth_err, scope="fatal")
     assert item.message.startswith("LMS 로그인에 실패했습니다")
     assert "LMS_URL" in item.message
+
+
+def test_http_errors_show_the_status_and_never_the_address():
+    request = httpx.Request("GET", f"https://sso.invalid/login?ticket={SECRET_PW}")
+    status = httpx.HTTPStatusError(f"403 for {request.url}", request=request, response=httpx.Response(403, request=request))
+    item = safe_cli_error(status, scope="course")
+    assert (item.code, "403" in item.message, SECRET_PW in item.message) == ("HTTPStatusError", True, False)
+    item = safe_cli_error(httpx.ConnectError(f"failed: {request.url}", request=request), scope="course")
+    assert (item.code, "연결" in item.message, SECRET_PW in item.message) == ("ConnectError", True, False)

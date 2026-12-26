@@ -2,7 +2,7 @@
 
 import copy
 import re
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 from bs4 import BeautifulSoup, Tag
 
 from coursepilot.board.models import (
@@ -17,7 +17,12 @@ from coursepilot.board.text_converter import html_to_markdown
 from coursepilot.exceptions import BoardCollectionError
 
 _GRID_COLUMNS = {"number", "status", "subject", "writer", "date", "viewcount"}
-_EMPTY_MESSAGE = re.compile(r"없습니다|존재하지 않|\bno (?:posts?|articles?)\b", re.I)
+# A sentence that says there are no posts, not any "...없습니다" such as a missing permission.
+_EMPTY_MESSAGE = re.compile(
+    r"(?:게시글|게시물|글|자료|공지|공지사항|질문|토론|주제)\s*[이가은는]?\s*(?:아직\s*)?(?:없습니다|존재하지 않)"
+    r"|\bno (?:posts?|articles?|discussions?|discussion topics?|announcements?|questions?)\b",
+    re.I,
+)
 _UNRECOGNISED_LIST = "게시판 목록 화면을 해석하지 못했습니다."
 
 
@@ -115,7 +120,8 @@ def _board_list_rows(soup: BeautifulSoup) -> tuple[list[str] | None, list[list[T
         header = grid.select_one(".grid-row-header")
         headers = [_grid_column_label(c) for c in header.select(".grid-cell")] if header else None
         rows = grid.select(".grid-row:not(.grid-row-header, .grid-row-nodata)")
-        if not rows and grid.select_one(".grid-row-nodata"):
+        nodata = grid.select_one(".grid-row-nodata")
+        if not rows and nodata and _EMPTY_MESSAGE.search(nodata.get_text()):
             return headers, []
         if not rows or not all(row.select_one(".grid-cell-subject") for row in rows):
             raise BoardCollectionError(_UNRECOGNISED_LIST)
@@ -126,7 +132,7 @@ def _board_list_rows(soup: BeautifulSoup) -> tuple[list[str] | None, list[list[T
         class_=lambda c: c
         and any(k in str(c) for k in ("ubboard_table", "generaltable", "table-hover")),
     )
-    is_board_table = table is not None
+    is_board_table = table is not None and "ubboard_table" in " ".join(table["class"])
     table = table or soup.find("table")
     if not table:
         raise BoardCollectionError(_UNRECOGNISED_LIST)
@@ -148,11 +154,49 @@ def _board_list_rows(soup: BeautifulSoup) -> tuple[list[str] | None, list[list[T
     tbody = table.find("tbody")
     trs = tbody.find_all("tr") if tbody else table.find_all("tr")
     cell_rows = [cells for cells in (tr.find_all("td") for tr in trs) if cells]
-    if len(cell_rows) == 1 and len(cell_rows[0]) == 1 and _EMPTY_MESSAGE.search(cell_rows[0][0].get_text()):
-        return headers, []
-    if not cell_rows:
+    posts = [cells for cells in cell_rows if len(cells) > 1]
+    notes = [text for cells in cell_rows if len(cells) == 1 and (text := cells[0].get_text(strip=True))]
+    if not (posts or notes) or not all(_EMPTY_MESSAGE.search(note) for note in notes):
         raise BoardCollectionError(_UNRECOGNISED_LIST)
-    return headers, cell_rows
+    return headers, posts
+
+
+def _is_mine(author: str, current_user_name: str) -> bool:
+    mine, name = current_user_name.strip(), author.strip()
+    return bool(mine and name) and (mine in name or name in mine)
+
+
+def _forum_posts(
+    soup: BeautifulSoup, base_url: str, board_id: str, board_type: BoardType, current_user_name: str
+) -> list[BoardPostItem]:
+    """Reads the discussion list of a standard Moodle forum, which is laid out unlike a Coursemos board."""
+    posts: list[BoardPostItem] = []
+    for row in soup.select("tr.discussion"):
+        topic = row.select_one(".topic a[href*='discuss.php?d=']")
+        if not topic:
+            raise BoardCollectionError(_UNRECOGNISED_LIST)
+        number = parse_qs(urlsplit(topic["href"]).query)["d"][0]
+        writer = row.select_one(".author .text-truncate") or row.select_one("td.author")
+        author = writer.get_text(" ", strip=True) if writer else ""
+        created = row.select_one(".author time")
+        replies = row.select_one(".replies")
+        posts.append(
+            BoardPostItem(
+                post_id=number,
+                bwid=number,
+                board_id=board_id,
+                board_type=board_type,
+                title=topic.get_text(" ", strip=True),
+                author=author,
+                created_at=created.get_text(" ", strip=True) if created else "",
+                url=urljoin(base_url, topic["href"]),
+                is_my_question=_is_mine(author, current_user_name),
+                is_answered=bool(replies and re.search(r"[1-9]", replies.get_text())) if board_type == BoardType.QNA else None,
+            )
+        )
+    if not posts and not any(_EMPTY_MESSAGE.search(el.get_text()) for el in soup.select(".forumnodiscuss, .alert")):
+        raise BoardCollectionError(_UNRECOGNISED_LIST)
+    return posts
 
 
 def parse_board_list_page(
@@ -167,9 +211,12 @@ def parse_board_list_page(
     Supports the div-based list of the current theme and the older table, dynamic column
     mapping (5-column notice vs 6-column Q&A), secret posts, badges, comment counts, and
     my-question detection. Returns [] only for a board that says it is empty; a page that
-    is not a recognisable post list raises BoardCollectionError.
+    is not a recognisable post list raises BoardCollectionError. A Moodle forum has its own reader.
     """
-    headers, rows = _board_list_rows(BeautifulSoup(html or "", "lxml"))
+    soup = BeautifulSoup(html or "", "lxml")
+    if soup.select_one("body#page-mod-forum-view"):
+        return _forum_posts(soup, base_url, board_id, board_type, current_user_name)
+    headers, rows = _board_list_rows(soup)
 
     # Dynamic column mapping
     col_map = {"num": 0, "status": -1, "subject": 1, "writer": 2, "date": 3, "hit": 4}
@@ -287,14 +334,6 @@ def parse_board_list_page(
             else:
                 is_answered = (comment_count > 0)
 
-        # My question detection
-        is_my_question = False
-        if current_user_name and current_user_name.strip() and author:
-            c_name = current_user_name.strip()
-            a_name = author.strip()
-            if c_name in a_name or a_name in c_name:
-                is_my_question = True
-
         posts.append(
             BoardPostItem(
                 post_id=post_id,
@@ -307,7 +346,7 @@ def parse_board_list_page(
                 hit_count=hit_count,
                 url=post_url,
                 is_read=False,
-                is_my_question=is_my_question,
+                is_my_question=_is_mine(author, current_user_name),
                 is_answered=is_answered,
                 is_secret=is_secret,
             )
@@ -317,10 +356,18 @@ def parse_board_list_page(
 
 
 def board_page_count(html: str) -> int:
-    """Number of list pages the board shows, or 1 when it shows none."""
-    total = BeautifulSoup(html, "lxml").select_one(".ubboard .page-info .total")
+    """Number of list pages the board shows, or 1 when it shows no paging.
+
+    Raises BoardCollectionError when there is more than one page but their number is unknown.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    total = soup.select_one(".ubboard .page-info .total")
     text = total.get_text(strip=True) if total else ""
-    return int(text) if text.isdigit() else 1
+    if text.isdecimal():
+        return int(text)
+    if total or len(soup.select(".pagination a")) > 1:
+        raise BoardCollectionError("게시판이 모두 몇 쪽인지 알 수 없어 뒤쪽을 읽지 못했습니다.")
+    return 1
 
 
 def parse_board_article_page(html: str, base_url: str) -> BoardArticleDetail:
