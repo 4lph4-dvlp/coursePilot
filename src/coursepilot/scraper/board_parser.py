@@ -316,20 +316,19 @@ def parse_board_list_page(
     return posts
 
 
-def parse_board_article_page(html: str, base_url: str) -> BoardArticleDetail:
-    """Parses a Coursemos article detail page (article.php)."""
-    if not html or not html.strip():
-        return BoardArticleDetail(
-            subject="",
-            author="",
-            created_at="",
-            hit_count=0,
-            content="",
-            attachments=[],
-            replies=[],
-        )
+def board_page_count(html: str) -> int:
+    """Number of list pages the board shows, or 1 when it shows none."""
+    total = BeautifulSoup(html, "lxml").select_one(".ubboard .page-info .total")
+    text = total.get_text(strip=True) if total else ""
+    return int(text) if text.isdigit() else 1
 
-    soup = BeautifulSoup(html, "lxml")
+
+def parse_board_article_page(html: str, base_url: str) -> BoardArticleDetail:
+    """Parses a Coursemos article detail page (article.php).
+
+    Raises BoardCollectionError when the page has no post body.
+    """
+    soup = BeautifulSoup(html or "", "lxml")
     container = soup.find("div", class_="ubboard_view") or soup
 
     # Subject
@@ -378,7 +377,9 @@ def parse_board_article_page(html: str, base_url: str) -> BoardArticleDetail:
     content_el = container.find("div", class_="content") or container.find(
         "div", class_="text_to_html"
     )
-    content_md = html_to_markdown(str(content_el)) if content_el else ""
+    if not content_el:
+        raise BoardCollectionError("게시글 본문을 찾지 못했습니다.")
+    content_md = html_to_markdown(str(content_el))
 
     # Replies / Official answers
     replies: list[BoardReplyItem] = []

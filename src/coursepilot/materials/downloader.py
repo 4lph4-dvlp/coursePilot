@@ -8,7 +8,9 @@ import httpx
 from bs4 import BeautifulSoup
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
+from coursepilot.auth import is_login_page
 from coursepilot.config import Settings
+from coursepilot.exceptions import AuthenticationError
 from coursepilot.materials.filename_utils import resolve_filename, sanitize_filename
 from coursepilot.materials.models import MaterialItem
 from coursepilot.scraper.material_parser import extract_pluginfile_url
@@ -55,6 +57,21 @@ def get_authenticated_httpx_client(
         follow_redirects=True,
         timeout=30.0,
     )
+
+
+def use_browser_session(client: httpx.Client, page: Page) -> None:
+    """Hands the browser's cookies to a client that was built before the browser logged in again."""
+    for cookie in page.context.cookies():
+        client.cookies.set(cookie["name"], cookie["value"])
+
+
+def fetch_lms_page(client: httpx.Client, url: str) -> str:
+    """Returns the HTML of an LMS page; an HTTP error or a login page raises."""
+    response = client.get(url)
+    response.raise_for_status()
+    if is_login_page(response.text):
+        raise AuthenticationError("LMS가 로그인 화면을 돌려주었습니다. --relogin으로 다시 시도하세요.")
+    return response.text
 
 
 def mark_material_viewed(client: httpx.Client, item: MaterialItem) -> bool:

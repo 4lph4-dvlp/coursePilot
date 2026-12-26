@@ -6,6 +6,7 @@ from coursepilot.auth import (
     find_first_visible,
     perform_login,
     is_logged_in,
+    is_login_page,
     USERNAME_SELECTORS,
     PASSWORD_SELECTORS,
     SUBMIT_SELECTORS,
@@ -301,3 +302,13 @@ def test_perform_login_lxp_notloggedin_body_fails():
             password="secretpassword",
             lms_url="https://lxp.kau.ac.kr",
         )
+
+
+@pytest.mark.parametrize("html,expected", [
+    ('<body id="page-login-index" class="path-login">', True),
+    ('<body id="page-my-index" class="format-site notloggedin">', True),
+    ('<body><form><input type="password" name="password"></form></body>', True),
+    ('<body id="page-course-view" class="path-course"><a href="/login/logout.php">로그아웃</a></body>', False),
+])
+def test_is_login_page(html: str, expected: bool):
+    assert is_login_page(html) is expected

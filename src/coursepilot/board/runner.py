@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable, Iterator, Literal
 import httpx
 
 from coursepilot.board.models import (
     BoardArticleDetail,
     BoardAttachmentItem,
+    BoardModuleInfo,
     BoardPostItem,
     BoardReport,
     BoardSummary,
@@ -21,21 +22,79 @@ from coursepilot.board.read_state import BoardReadStateManager
 from coursepilot.board.text_converter import extract_summary_preview
 from coursepilot.config import Settings, get_settings, resolve_output_dir
 from coursepilot.course_mapping import load_course_mappings
+from coursepilot.exceptions import BoardCollectionError
 from coursepilot.materials.downloader import (
     download_material_file,
+    fetch_lms_page,
     get_authenticated_httpx_client,
+    use_browser_session,
 )
 from coursepilot.materials.models import MaterialItem
 from coursepilot.player.runner import find_target_course
 from coursepilot.scraper.board_parser import (
+    board_page_count,
     extract_board_modules,
     parse_board_article_page,
     parse_board_list_page,
 )
 from coursepilot.scraper.course_list import extract_courses
+from coursepilot.scraper.course_sections import needs_section_view, sections_url
+from coursepilot.scraper.models import CourseItem
 from coursepilot.session_manager import SessionManager
 
 logger = logging.getLogger(__name__)
+
+MAX_BOARD_PAGES = 50
+
+
+def _fetch_board_modules(client: httpx.Client, course: CourseItem) -> list[BoardModuleInfo]:
+    """Finds a course's boards; the current layout lists them only in the section view."""
+    html = fetch_lms_page(client, course.url)
+    if needs_section_view(html):
+        html = fetch_lms_page(client, sections_url(course.url))
+    modules = extract_board_modules(html, course.url)
+    if not modules:
+        raise BoardCollectionError("강의실에서 게시판을 찾지 못했습니다.")
+    return modules
+
+
+def _iter_board_pages(
+    client: httpx.Client, mod: BoardModuleInfo, current_user_name: str = ""
+) -> Iterator[list[BoardPostItem]]:
+    """Yields the new posts of each list page until the last page or a page without new posts."""
+    seen: set[tuple[str, str, str]] = set()
+    page_no = last_page = 1
+    while page_no <= last_page:
+        if page_no > MAX_BOARD_PAGES:
+            raise BoardCollectionError(f"게시판이 길어 {MAX_BOARD_PAGES}쪽까지만 읽었습니다.")
+        url = mod.url if page_no == 1 else str(httpx.URL(mod.url).copy_merge_params({"page": page_no}))
+        html = fetch_lms_page(client, url)
+        new_posts = []
+        for post in parse_board_list_page(
+            html,
+            mod.url,
+            board_id=mod.module_id,
+            board_type=mod.board_type,
+            current_user_name=current_user_name,
+        ):
+            key = (post.post_id, post.created_at, post.title)
+            if key not in seen:
+                seen.add(key)
+                new_posts.append(post)
+        if page_no > 1 and not new_posts:
+            return
+        yield new_posts
+        last_page = board_page_count(html)
+        page_no += 1
+
+
+def _board_error(course: CourseItem, error: Exception, **where: str) -> dict:
+    return {
+        "course_id": course.course_id,
+        "course_name": course.clean_name,
+        "error": str(error),
+        **where,
+    }
 
 
 def run_board_pipeline(
@@ -73,6 +132,7 @@ def run_board_pipeline(
     try:
         with SessionManager(settings=cfg, headful=headful) as sm:
             page = sm.get_authenticated_page()
+            use_browser_session(client, page)
             courses = extract_courses(page, cfg.lms_url)
 
             # Detect current LMS user name for [내 질문] detection
@@ -98,10 +158,8 @@ def run_board_pipeline(
                     progress_callback(f"[{course.clean_name}] 게시판 확인 중...")
 
                 try:
-                    # 1. Fetch course home
-                    home_resp = client.get(course.url)
-                    home_resp.raise_for_status()
-                    all_modules = extract_board_modules(home_resp.text, course.url)
+                    # 1. Find the course's boards
+                    all_modules = _fetch_board_modules(client, course)
 
                     # 2. Filter modules by name and scope
                     modules = all_modules
@@ -115,6 +173,8 @@ def run_board_pipeline(
                             if m.board_type == BoardType.NOTICE
                             or (board_name and m.board_type == BoardType.CUSTOM)
                         ]
+                        if not modules and not board_name:
+                            raise BoardCollectionError("강의실에서 공지 게시판을 찾지 못했습니다.")
                     elif command_scope == "qna":
                         modules = [
                             m
@@ -125,19 +185,20 @@ def run_board_pipeline(
 
                     course_notices: list[BoardPostItem] = []
                     course_qna: list[BoardPostItem] = []
+                    any_board_read = not modules
 
                     # 3. For each board module, fetch view.php
                     for mod in modules:
-                        list_resp = client.get(mod.url)
-                        list_resp.raise_for_status()
-
-                        posts = parse_board_list_page(
-                            list_resp.text,
-                            mod.url,
-                            board_id=mod.module_id,
-                            board_type=mod.board_type,
-                            current_user_name=current_user_name,
-                        )
+                        posts: list[BoardPostItem] = []
+                        try:
+                            for page_posts in _iter_board_pages(client, mod, current_user_name):
+                                any_board_read = True
+                                posts.extend(page_posts)
+                                if not fetch_all:
+                                    break
+                        except Exception as e:
+                            logger.warning(f"Error fetching board {mod.module_id}: {e}")
+                            errors.append(_board_error(course, e, board_id=mod.module_id))
 
                         # Attach is_read from local state
                         for p in posts:
@@ -170,10 +231,8 @@ def run_board_pipeline(
                             for p in posts:
                                 if p.url:
                                     try:
-                                        art_resp = client.get(p.url)
-                                        art_resp.raise_for_status()
                                         detail_item = parse_board_article_page(
-                                            art_resp.text, p.url
+                                            fetch_lms_page(client, p.url), p.url
                                         )
                                         p.content = detail_item.content
                                         p.attachments = detail_item.attachments
@@ -187,6 +246,14 @@ def run_board_pipeline(
                                     except Exception as ex:
                                         logger.debug(
                                             f"Failed to fetch detail for post {p.post_id}: {ex}"
+                                        )
+                                        errors.append(
+                                            _board_error(
+                                                course,
+                                                ex,
+                                                board_id=mod.module_id,
+                                                post_id=p.post_id,
+                                            )
                                         )
 
                         # Batch mark read if requested
@@ -208,6 +275,8 @@ def run_board_pipeline(
                             else:
                                 course_notices.extend(posts)
 
+                    if not any_board_read:
+                        continue
                     course_groups.append(
                         CourseBoardGroup(
                             course_id=course.course_id,
@@ -220,17 +289,11 @@ def run_board_pipeline(
 
                 except Exception as e:
                     logger.warning(f"Error fetching boards for course {course.clean_name}: {e}")
-                    errors.append(
-                        {
-                            "course_id": course.course_id,
-                            "course_name": course.clean_name,
-                            "error": str(e),
-                        }
-                    )
+                    errors.append(_board_error(course, e))
     finally:
         client.close()
 
-    total_courses = len(target_courses) if course_query else len(course_groups) + len(errors)
+    total_courses = len(target_courses)
     total_notices = sum(len(g.notices) for g in course_groups)
     unread_notices = sum(1 for g in course_groups for p in g.notices if not p.is_read)
     total_questions = sum(len(g.qna) for g in course_groups)
@@ -283,6 +346,7 @@ def view_board_article(
     try:
         with SessionManager(settings=cfg, headful=headful) as sm:
             page = sm.get_authenticated_page()
+            use_browser_session(client, page)
             courses = extract_courses(page, cfg.lms_url)
 
             if course_query:
@@ -306,28 +370,25 @@ def view_board_article(
                     progress_callback(f"[{course.clean_name}] 게시글 검색 중...")
 
                 try:
-                    home_resp = client.get(course.url)
-                    home_resp.raise_for_status()
-                    modules = extract_board_modules(home_resp.text, course.url)
-
-                    for mod in modules:
-                        list_resp = client.get(mod.url)
-                        list_resp.raise_for_status()
-                        posts = parse_board_list_page(
-                            list_resp.text,
-                            mod.url,
-                            board_id=mod.module_id,
-                            board_type=mod.board_type,
-                        )
-                        for p in posts:
-                            if p.post_id == str(post_id_or_bwid) or p.bwid == str(post_id_or_bwid):
-                                target_post = p
-                                found_course = course
-                                break
-                        if target_post:
-                            break
+                    modules = _fetch_board_modules(client, course)
                 except Exception as e:
                     logger.debug(f"Failed searching course {course.clean_name}: {e}")
+                    continue
+
+                for mod in modules:
+                    try:
+                        for posts in _iter_board_pages(client, mod):
+                            for p in posts:
+                                if p.post_id == str(post_id_or_bwid) or p.bwid == str(post_id_or_bwid):
+                                    target_post = p
+                                    found_course = course
+                                    break
+                            if target_post:
+                                break
+                    except Exception as e:
+                        logger.debug(f"Failed searching board {mod.module_id}: {e}")
+                    if target_post:
+                        break
 
             if not target_post or not found_course:
                 raise ValueError(f"게시글 ID 또는 번호 '{post_id_or_bwid}'를 찾을 수 없습니다.")
@@ -336,9 +397,7 @@ def view_board_article(
             if not target_post.url:
                 raise ValueError(f"게시글 '{target_post.title}'의 열람 URL이 존재하지 않습니다 (비공개 글).")
 
-            art_resp = client.get(target_post.url)
-            art_resp.raise_for_status()
-            detail = parse_board_article_page(art_resp.text, target_post.url)
+            detail = parse_board_article_page(fetch_lms_page(client, target_post.url), target_post.url)
 
             # Auto mark read upon viewing (D-15-15)
             read_state_mgr.mark_as_read(found_course.course_id, [target_post.post_id])

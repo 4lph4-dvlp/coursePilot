@@ -1,6 +1,7 @@
 """LMS authentication engine with cascading multi-selector strategy (SCRP-01)."""
 
 import logging
+import re
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 from coursepilot.exceptions import AuthenticationError
 
@@ -40,6 +41,15 @@ LOGGED_IN_SELECTORS: list[str] = [
 ]
 
 ERROR_SELECTORS: str = ".alert-danger, .loginerrors, #flash_error_message"
+
+_LOGIN_PAGE = re.compile(
+    r"""<body\b[^>]*(?:\bpage-login-|\bnotloggedin\b)|<input\b[^>]*\bname=["']password["']""", re.I
+)
+
+
+def is_login_page(html: str) -> bool:
+    """Whether the LMS answered with its login page, which it does with HTTP 200."""
+    return bool(_LOGIN_PAGE.search(html))
 
 
 def find_first_visible(page: Page, selectors: list[str], timeout: int = 5000) -> str | None:
