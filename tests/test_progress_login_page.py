@@ -41,7 +41,7 @@ PAGES = {
 
 def _run(tmp_path: Path, pages: dict[str, str | int], valid_session: str = "old", browser_session: str = "old"):
     def answer(request: httpx.Request) -> httpx.Response:
-        if f"MoodleSession={valid_session}" not in request.headers.get("cookie", ""):
+        if str(request.url).startswith(HOST) and f"MoodleSession={valid_session}" not in request.headers.get("cookie", ""):
             return httpx.Response(200, text=LOGIN_PAGE)
         page = pages[str(request.url)]
         if isinstance(page, str) and page.startswith("https://"):
@@ -55,7 +55,9 @@ def _run(tmp_path: Path, pages: dict[str, str | int], valid_session: str = "old"
         course_mappings_path=tmp_path / "course_mappings.json",
     )
     page = MagicMock()
-    page.context.cookies.return_value = [{"name": "MoodleSession", "value": browser_session}]
+    page.context.cookies.return_value = [
+        {"name": "MoodleSession", "value": browser_session, "domain": "example.invalid", "path": "/"}
+    ]
     course = CourseItem(course_id="1", raw_name="예시 과목", clean_name="예시 과목", url=HOME)
     with patch.object(runner, "SessionManager") as manager, patch.object(
         runner, "get_authenticated_httpx_client", return_value=client

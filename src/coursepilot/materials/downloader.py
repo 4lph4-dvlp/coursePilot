@@ -23,29 +23,33 @@ class ViewOnlyMaterialError(ValueError):
     """The LMS exposes a protected viewer without an accessible download."""
 
 
+def _site_cookies(browser_cookies: list[dict]) -> httpx.Cookies:
+    """Keeps the site of every cookie, so that the LMS session never goes to another address."""
+    cookies = httpx.Cookies()
+    for cookie in browser_cookies:
+        cookies.set(cookie["name"], cookie["value"], domain=cookie["domain"], path=cookie["path"])
+    return cookies
+
+
 def get_authenticated_httpx_client(
     settings: Settings,
     session_manager: SessionManager | None = None,
 ) -> httpx.Client:
     """Extracts session cookies from cache or active SessionManager and creates an httpx.Client."""
-    cookies: dict[str, str] = {}
+    cookies = httpx.Cookies()
     cache_path = settings.session_cache_path
 
     if cache_path.exists():
         try:
             with open(cache_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                for cookie in data.get("cookies", []):
-                    cookies[cookie["name"]] = cookie["value"]
+                cookies = _site_cookies(json.load(f).get("cookies", []))
         except Exception:
-            cookies = {}
+            pass
 
-    if not cookies or "MoodleSession" not in cookies:
+    if not any(cookie.name == "MoodleSession" for cookie in cookies.jar):
         sm = session_manager or SessionManager(settings=settings)
         with sm:
-            page = sm.get_authenticated_page()
-            for cookie in page.context.cookies():
-                cookies[cookie["name"]] = cookie["value"]
+            cookies = _site_cookies(sm.get_authenticated_page().context.cookies())
 
     return httpx.Client(
         cookies=cookies,
@@ -62,9 +66,8 @@ def get_authenticated_httpx_client(
 
 
 def use_browser_session(client: httpx.Client, page: Page) -> None:
-    """Hands the browser's cookies to a client that was built before the browser logged in again."""
-    for cookie in page.context.cookies():
-        client.cookies.set(cookie["name"], cookie["value"])
+    """Gives the browser's cookies to a client that was built before the browser logged in again."""
+    client.cookies = _site_cookies(page.context.cookies())
 
 
 def fetch_lms_page(client: httpx.Client, url: str) -> str:

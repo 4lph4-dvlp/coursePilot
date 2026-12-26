@@ -23,7 +23,7 @@ from coursepilot.compare.models import (
 from coursepilot.config import Settings, get_settings
 from coursepilot.course_mapping import load_course_mappings
 from coursepilot.errors import safe_cli_error
-from coursepilot.exceptions import ActivityCollectionError, NoCoursesError, WatchRunningError
+from coursepilot.exceptions import ActivityCollectionError, ConfigError, NoCoursesError, WatchRunningError
 from coursepilot.materials.downloader import get_authenticated_httpx_client, use_browser_session
 from coursepilot.notion.reader import read_scheduler_pages
 from coursepilot.pipeline import validate_lms_settings
@@ -43,13 +43,24 @@ _LIST_PAGE = re.compile(
 
 
 class ListPagesOnly:
-    """HTTP request hook that lets only list pages and the requested assignment pages through."""
+    """HTTP request hook that lets only list pages and the requested assignment pages of the LMS through.
 
-    def __init__(self, detail_ids: set[str]) -> None:
+    It runs before a request is sent and again for every redirect.
+    """
+
+    def __init__(self, detail_ids: set[str], lms_url: str) -> None:
         self._detail_ids = detail_ids
+        self._lms = httpx.URL(lms_url)
+
+    def _is_lms(self, url: httpx.URL) -> bool:
+        """The same site as LMS_URL; its http address may also lead to https."""
+        same = (url.scheme, url.host, url.port) == (self._lms.scheme, self._lms.host, self._lms.port)
+        return same or (url.scheme, url.host, self._lms.scheme) == ("https", self._lms.host, "http")
 
     def __call__(self, request: httpx.Request) -> None:
         url = request.url
+        if not self._is_lms(url):
+            raise ConfigError("LMS_URL과 다른 사이트의 주소라 열지 않았습니다. 강의실 주소가 LMS_URL과 같은 사이트인지 확인하세요.")
         requested = url.path.endswith("/mod/assign/view.php") and url.params.get("id") in self._detail_ids
         if request.method != "GET" or not (requested or _LIST_PAGE.search(url.path)):
             raise ActivityCollectionError("목록이 아닌 화면은 열지 않습니다.")
@@ -94,7 +105,7 @@ def _run(
     mappings = load_course_mappings(cfg.course_mappings_path)
     collectors: list[CourseCollector] = []
     client = get_authenticated_httpx_client(cfg)
-    client.event_hooks = {"request": [ListPagesOnly(detail_ids)]}
+    client.event_hooks = {"request": [ListPagesOnly(detail_ids, cfg.lms_url)]}
     try:
         with SessionManager(settings=cfg, headful=headful) as session:
             page = session.get_authenticated_page()

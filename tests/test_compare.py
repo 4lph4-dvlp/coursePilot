@@ -12,6 +12,7 @@ import pytest
 from coursepilot.compare import runner
 from coursepilot.compare.runner import run_compare
 from coursepilot.config import Settings
+from coursepilot.exceptions import CoursePilotError
 from coursepilot.player.models import WatchState
 from coursepilot.player.state import WatchStateManager
 from coursepilot.progress.runner import _collect_single_course_progress
@@ -74,6 +75,7 @@ class World:
             for i in range(1, courses + 1)
         ]
         self.requested: list[str] = []
+        self.valid_session: str | None = None
         self.cache = tmp_path / "cache"
         self.cache.mkdir()
         notion = {} if scheduler is None else {"notion_token": "예시", "notion_database_id": "database-1"}
@@ -84,18 +86,23 @@ class World:
         (tmp_path / "mappings.json").write_text(json.dumps({"예시 과목": "예과"}), encoding="utf-8")
         self.session_manager = MagicMock()
         page = self.session_manager.return_value.__enter__.return_value.get_authenticated_page.return_value
-        page.context.cookies.return_value = []
+        self.browser_cookies = page.context.cookies
+        self.browser_cookies.return_value = []
 
     def _answer(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         self.requested.append(str(request.url))
+        if self.valid_session and request.headers.get("cookie") != f"MoodleSession={self.valid_session}":
+            return httpx.Response(200, text=LOGIN_PAGE)
         page = self.pages.get(str(request.url), 404)
-        if isinstance(page, str) and page.startswith(HOST):
+        if isinstance(page, str) and page.startswith("http"):
             return httpx.Response(303, headers={"location": page})
         return httpx.Response(page) if isinstance(page, int) else httpx.Response(200, text=page)
 
     def client(self) -> httpx.Client:
-        return httpx.Client(transport=httpx.MockTransport(self._answer), follow_redirects=True)
+        cookies = httpx.Cookies()
+        cookies.set("MoodleSession", "old", domain="example.invalid")
+        return httpx.Client(transport=httpx.MockTransport(self._answer), cookies=cookies, follow_redirects=True)
 
     def compare(self, **kwargs):
         with patch.object(runner, "SessionManager", self.session_manager), patch.object(
@@ -170,6 +177,73 @@ def test_a_board_link_that_leads_elsewhere_is_not_opened(tmp_path):
     report = world.compare()
     assert not [url for url in world.requested if "attempt" in url]
     assert [e.board_id for e in report.errors] == ["14"]
+
+
+FOREIGN = ("https://other.invalid", "http://example.invalid", "https://example.invalid:8443", "https://sub.example.invalid", "https://example.invalid.other.invalid")
+
+
+@pytest.mark.parametrize("origin", FOREIGN)
+@pytest.mark.parametrize("redirect", [False, True], ids=["link", "redirect"])
+def test_a_list_page_outside_the_lms_is_never_requested(tmp_path, origin, redirect):
+    """The request would carry the login session to that site."""
+    address = f"{origin}/mod/ubboard/view.php?id=11"
+    pages = {address: PAGES[NOTICE], NOTICE: address} if redirect else {address: PAGES[NOTICE], SECTIONS: COURSE.replace(NOTICE, address)}
+    world = World(tmp_path, pages)
+    report = world.compare()
+    assert address not in world.requested
+    assert ([(e.code, e.board_id) for e in report.errors], {p.board_id for p in report.posts}) == ([("ConfigError", "11")], {"12"})
+    assert "LMS_URL" in report.errors[0].message and origin not in report.errors[0].message
+
+
+def test_an_assignment_outside_the_lms_is_never_opened(tmp_path):
+    address = "https://other.invalid/mod/assign/view.php?id=23"
+    pages = {SECTIONS: UNDATED[SECTIONS].replace(REPORT_URL, address), ASSIGN: assign_index(), address: assignment_page(DESCRIPTION)}
+    world = World(tmp_path, pages)
+    report = world.compare(detail_ids=["23"])
+    assert address not in world.requested
+    assert [(e.code, e.module_id) for e in report.errors] == [("ConfigError", "23")]
+
+
+@pytest.mark.parametrize(("lms_url", "method", "url", "allowed"), [
+    (HOST, "GET", HOME, True), (HOST, "POST", HOME, False), (HOST, "HEAD", HOME, False),
+    ("http://example.invalid/", "GET", HOME, True), ("http://example.invalid", "GET", HOME.replace("https", "http"), True),
+    ("http://example.invalid", "GET", HOME.replace("example", "other"), False),
+    ("https://example.invalid:8443", "GET", HOME, False), ("https://example.invalid:443", "GET", HOME, True),
+], ids=["get", "post", "head", "upgrade-to-https", "http-lms", "http-lms-other-site", "other-port", "default-port"])
+def test_only_reading_the_configured_lms_is_allowed(lms_url, method, url, allowed):
+    guard = runner.ListPagesOnly(set(), lms_url)
+    with patch.object(runner, "POLITE_DELAY_SECONDS", (0, 0)):
+        if allowed:
+            guard(httpx.Request(method, url))
+        else:
+            with pytest.raises(CoursePilotError):
+                guard(httpx.Request(method, url))
+
+
+def test_pages_are_read_with_the_session_the_browser_renewed(tmp_path):
+    """The client copies the cached cookies before the browser finds them expired and logs in again."""
+    world = World(tmp_path)
+    world.valid_session = "new"
+    world.browser_cookies.return_value = [{"name": "MoodleSession", "value": "new", "domain": "example.invalid", "path": "/"}]
+    assert world.compare().status == "success"
+
+
+@pytest.mark.parametrize("relogin", [True, False])
+def test_only_relogin_drops_the_saved_session(tmp_path, relogin):
+    world = World(tmp_path)
+    world.settings.session_cache_path.write_text("{}", encoding="utf-8")
+    seen = []
+    world.session_manager.side_effect = lambda **_: seen.append(world.settings.session_cache_path.exists()) or world.session_manager.return_value
+    world.compare(relogin=relogin)
+    assert seen == [not relogin]
+
+
+def test_missing_lms_settings_are_a_config_error_before_the_browser_starts(tmp_path):
+    world = World(tmp_path)
+    world.settings.lms_username = ""
+    report = world.compare()
+    assert (report.status, [(e.scope, e.code) for e in report.errors]) == ("error", [("fatal", "ConfigError")])
+    world.session_manager.assert_not_called()
 
 
 def test_nothing_is_written_to_disk(tmp_path):

@@ -13,6 +13,7 @@ from coursepilot.materials.downloader import (
     download_material_via_browser,
     get_authenticated_httpx_client,
     mark_material_viewed,
+    use_browser_session,
 )
 from coursepilot.materials.models import MaterialItem
 
@@ -243,8 +244,8 @@ def test_get_authenticated_httpx_client(tmp_path: Path):
     cache_file.write_text(
         json.dumps({
             "cookies": [
-                {"name": "MoodleSession", "value": "test_moodle_session_val"},
-                {"name": "OTHER", "value": "xyz"},
+                {"name": "MoodleSession", "value": "test_moodle_session_val", "domain": "lxp.kau.ac.kr", "path": "/"},
+                {"name": "OTHER", "value": "xyz", "domain": ".kau.ac.kr", "path": "/"},
             ]
         }),
         encoding="utf-8",
@@ -255,3 +256,42 @@ def test_get_authenticated_httpx_client(tmp_path: Path):
 
     assert client.cookies.get("MoodleSession") == "test_moodle_session_val"
     assert client.headers["referer"] == "https://lxp.kau.ac.kr"
+
+
+COOKIES = [
+    {"name": "MoodleSession", "value": "old", "domain": "lms.example.invalid", "path": "/"},
+    {"name": "LANG", "value": "ko", "domain": ".example.invalid", "path": "/"},
+    {"name": "SSO", "value": "ticket", "domain": "sso.invalid", "path": "/"},
+]
+
+
+def _sent_cookies(client: httpx.Client, url: str) -> str:
+    """The Cookie header the client would send to this address."""
+    return client.build_request("GET", url).headers.get("cookie", "")
+
+
+def _client_from(cookies: list[dict], tmp_path: Path, cached: bool) -> httpx.Client:
+    settings = Settings(session_cache_path=tmp_path / "session.json", lms_url="https://lms.example.invalid")
+    manager = MagicMock()
+    manager.get_authenticated_page.return_value.context.cookies.return_value = cookies
+    if cached:
+        settings.session_cache_path.write_text(json.dumps({"cookies": cookies}), encoding="utf-8")
+    return get_authenticated_httpx_client(settings, session_manager=manager)
+
+
+@pytest.mark.parametrize("cached", [True, False], ids=["cache", "browser"])
+def test_every_cookie_goes_only_to_its_own_site(tmp_path, cached):
+    client = _client_from(COOKIES, tmp_path, cached)
+    assert _sent_cookies(client, "https://lms.example.invalid/course/view.php?id=1") == "MoodleSession=old; LANG=ko"
+    assert _sent_cookies(client, "https://sso.invalid/login") == "SSO=ticket"
+    for foreign in ("https://other.invalid/", "https://lms.example.invalid.other.invalid/", "https://notlms.example.invalid.evil/"):
+        assert _sent_cookies(client, foreign) == ""
+
+
+def test_the_browser_session_replaces_the_expired_one(tmp_path):
+    client = _client_from(COOKIES, tmp_path, cached=True)
+    page = MagicMock()
+    page.context.cookies.return_value = [{**COOKIES[0], "value": "new"}, COOKIES[2]]
+    use_browser_session(client, page)
+    assert _sent_cookies(client, "https://lms.example.invalid/") == "MoodleSession=new"
+    assert _sent_cookies(client, "https://other.invalid/") == ""
