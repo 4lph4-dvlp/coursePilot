@@ -14,6 +14,11 @@ from coursepilot.board.models import (
     BoardType,
 )
 from coursepilot.board.text_converter import html_to_markdown
+from coursepilot.exceptions import BoardCollectionError
+
+_GRID_COLUMNS = {"number", "status", "subject", "writer", "date", "viewcount"}
+_EMPTY_MESSAGE = re.compile(r"없습니다|존재하지 않|\bno (?:posts?|articles?)\b", re.I)
+_UNRECOGNISED_LIST = "게시판 목록 화면을 해석하지 못했습니다."
 
 
 def classify_board_type(title: str, custom_name: str | None = None) -> BoardType:
@@ -91,6 +96,65 @@ def extract_board_modules(html: str, base_url: str) -> list[BoardModuleInfo]:
     return modules
 
 
+def _grid_column_label(cell: Tag) -> str:
+    """Names a header cell of the div-based list by its column class, else by its text."""
+    for cls in cell.get("class", []):
+        if cls.removeprefix("grid-cell-") in _GRID_COLUMNS:
+            return cls.removeprefix("grid-cell-")
+    return cell.get_text(strip=True).lower()
+
+
+def _board_list_rows(soup: BeautifulSoup) -> tuple[list[str] | None, list[list[Tag]]]:
+    """Returns the header labels (None without a header) and the cells of every post.
+
+    No rows means the page itself says the board is empty. A page without a known post
+    list, or a list without posts and without that statement, raises BoardCollectionError.
+    """
+    grid = soup.select_one(".ubboard .grid-table")
+    if grid:
+        header = grid.select_one(".grid-row-header")
+        headers = [_grid_column_label(c) for c in header.select(".grid-cell")] if header else None
+        rows = grid.select(".grid-row:not(.grid-row-header, .grid-row-nodata)")
+        if not rows and grid.select_one(".grid-row-nodata"):
+            return headers, []
+        if not rows or not all(row.select_one(".grid-cell-subject") for row in rows):
+            raise BoardCollectionError(_UNRECOGNISED_LIST)
+        return headers, [row.select(".grid-cell") for row in rows]
+
+    table = soup.find(
+        "table",
+        class_=lambda c: c
+        and any(k in str(c) for k in ("ubboard_table", "generaltable", "table-hover")),
+    )
+    is_board_table = table is not None
+    table = table or soup.find("table")
+    if not table:
+        raise BoardCollectionError(_UNRECOGNISED_LIST)
+
+    header_tr = None
+    thead = table.find("thead")
+    if thead:
+        header_tr = thead.find("tr")
+    if not header_tr:
+        first_tr = table.find("tr")
+        if first_tr and first_tr.find("th"):
+            header_tr = first_tr
+    headers = None
+    if header_tr:
+        headers = [th.get_text(strip=True).lower() for th in header_tr.find_all(["th", "td"])]
+    if not is_board_table and not any(k in h for h in headers or [] for k in ("제목", "subject", "title")):
+        raise BoardCollectionError(_UNRECOGNISED_LIST)
+
+    tbody = table.find("tbody")
+    trs = tbody.find_all("tr") if tbody else table.find_all("tr")
+    cell_rows = [cells for cells in (tr.find_all("td") for tr in trs) if cells]
+    if len(cell_rows) == 1 and len(cell_rows[0]) == 1 and _EMPTY_MESSAGE.search(cell_rows[0][0].get_text()):
+        return headers, []
+    if not cell_rows:
+        raise BoardCollectionError(_UNRECOGNISED_LIST)
+    return headers, cell_rows
+
+
 def parse_board_list_page(
     html: str,
     base_url: str,
@@ -100,36 +164,16 @@ def parse_board_list_page(
 ) -> list[BoardPostItem]:
     """Parses a Coursemos board list page (view.php) into BoardPostItem objects.
 
-    Supports dynamic column mapping (5-column notice vs 6-column Q&A), secret posts,
-    badges, comment counts, and my-question detection.
+    Supports the div-based list of the current theme and the older table, dynamic column
+    mapping (5-column notice vs 6-column Q&A), secret posts, badges, comment counts, and
+    my-question detection. Returns [] only for a board that says it is empty; a page that
+    is not a recognisable post list raises BoardCollectionError.
     """
-    if not html or not html.strip():
-        return []
-
-    soup = BeautifulSoup(html, "lxml")
-    table = soup.find(
-        "table",
-        class_=lambda c: c
-        and any(k in str(c) for k in ("ubboard_table", "generaltable", "table-hover")),
-    )
-    if not table:
-        table = soup.find("table")
-    if not table:
-        return []
+    headers, rows = _board_list_rows(BeautifulSoup(html or "", "lxml"))
 
     # Dynamic column mapping
     col_map = {"num": 0, "status": -1, "subject": 1, "writer": 2, "date": 3, "hit": 4}
-    header_tr = None
-    thead = table.find("thead")
-    if thead:
-        header_tr = thead.find("tr")
-    if not header_tr:
-        first_tr = table.find("tr")
-        if first_tr and first_tr.find("th"):
-            header_tr = first_tr
-
-    if header_tr:
-        headers = [th.get_text(strip=True).lower() for th in header_tr.find_all(["th", "td"])]
+    if headers:
         for idx, h in enumerate(headers):
             if any(k in h for k in ("번호", "no", "num")):
                 col_map["num"] = idx
@@ -145,16 +189,10 @@ def parse_board_list_page(
                 col_map["hit"] = idx
 
     posts: list[BoardPostItem] = []
-    tbody = table.find("tbody")
-    rows = tbody.find_all("tr") if tbody else table.find_all("tr")
 
-    for row_idx, tr in enumerate(rows, start=1):
-        cells = tr.find_all("td")
-        if not cells:
-            continue
-
+    for row_idx, cells in enumerate(rows, start=1):
         # If no explicit header was found and columns count is 6, adjust default status col
-        if col_map["status"] == -1 and len(cells) >= 6:
+        if not headers and col_map["status"] == -1 and len(cells) >= 6:
             col_map = {"num": 0, "status": 1, "subject": 2, "writer": 3, "date": 4, "hit": 5}
 
         # Number / ID
@@ -171,21 +209,19 @@ def parse_board_list_page(
         bwid: str | None = None
         comment_count = 0
 
+        # Check comment count (a secret post shows one without a link)
+        comment_span = subj_cell.find("span", class_=["comment", "comment-count"])
+        if comment_span:
+            cm = re.search(r"\d+", comment_span.get_text())
+            if cm:
+                comment_count = int(cm.group(0))
+
         if a_tag and a_tag.get("href"):
             raw_href = a_tag["href"]
             post_url = urljoin(base_url, raw_href)
             bw_m = re.search(r"bwid=(\d+)", raw_href)
             if bw_m:
                 bwid = bw_m.group(1)
-
-            # Check comment count
-            comment_span = a_tag.find("span", class_="comment") or subj_cell.find(
-                "span", class_="comment"
-            )
-            if comment_span:
-                cm = re.search(r"\d+", comment_span.get_text())
-                if cm:
-                    comment_count = int(cm.group(0))
 
             a_copy = copy.deepcopy(a_tag)
             for bad in a_copy.find_all(
@@ -210,7 +246,12 @@ def parse_board_list_page(
         # Author / Writer
         writer_idx = col_map["writer"] if 0 <= col_map["writer"] < len(cells) else 2
         writer_cell = cells[writer_idx] if writer_idx < len(cells) else None
-        author = re.sub(r"\s+", " ", writer_cell.get_text()).strip() if writer_cell else ""
+        author = ""
+        if writer_cell:
+            writer_copy = copy.deepcopy(writer_cell)
+            for avatar in writer_copy.select(".csms-avata"):
+                avatar.decompose()
+            author = re.sub(r"\s+", " ", writer_copy.get_text()).strip()
 
         # Date
         date_idx = col_map["date"] if 0 <= col_map["date"] < len(cells) else 3

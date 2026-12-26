@@ -30,6 +30,11 @@ class ActivityCollectionError(CoursePilotError):
     pass
 
 
+class BoardCollectionError(CoursePilotError):
+    """Raised when a course's boards or a board's post list cannot be recognised."""
+    pass
+
+
 class UnsupportedLmsError(CoursePilotError):
     """Raised when LMS_URL does not serve a Coursemos/Moodle course list (unsupported platform or wrong address)."""
     pass

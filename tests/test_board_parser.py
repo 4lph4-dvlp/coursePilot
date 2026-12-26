@@ -16,12 +16,14 @@ from coursepilot.board.models import (
     BoardType,
     CourseBoardGroup,
 )
+from coursepilot.exceptions import BoardCollectionError
 from coursepilot.scraper.board_parser import (
     classify_board_type,
     extract_board_modules,
     parse_board_article_page,
     parse_board_list_page,
 )
+from tests.board_pages import EMPTY_ROW, grid_list, grid_post
 
 
 def test_board_models_default_values():
@@ -451,3 +453,74 @@ def test_parse_board_article_page():
     assert detail.replies[0].content == "계산기 사용 가능한가요?"
     assert detail.replies[1].author == "김교수"
     assert detail.replies[1].content == "계산기는 지참 불가능합니다."
+
+
+def _parse(html: str, board_type: BoardType = BoardType.NOTICE) -> list[BoardPostItem]:
+    return parse_board_list_page(
+        html, "https://example.invalid/mod/ubboard/view.php?id=1", board_id="1", board_type=board_type
+    )
+
+
+def test_parse_grid_notice_list():
+    """The current theme lists posts in div rows, not in a table."""
+    posts = _parse(grid_list(
+        grid_post("고정 안내", bwid="21", pinned=True, writer="예시조교", views=31),
+        grid_post("첫 주 안내", bwid="20", number="5", created_at="2026-09-01 09:00:00"),
+    ))
+
+    assert [(p.post_id, p.bwid, p.title) for p in posts] == [("21", "21", "고정 안내"), ("20", "20", "첫 주 안내")]
+    assert [p.author for p in posts] == ["예시조교", "예시교수"]
+    assert [p.created_at for p in posts] == ["2026-09-07 10:20:30", "2026-09-01 09:00:00"]
+    assert [p.hit_count for p in posts] == [31, 7]
+    assert posts[1].url.startswith("https://example.invalid/mod/ubboard/article.php?")
+    assert not any(p.is_secret for p in posts)
+
+
+def test_parse_grid_qna_uses_comment_count_as_answer_state():
+    """The current theme has no status column; secret posts show a comment count without a link."""
+    posts = _parse(grid_list(
+        grid_post("비밀글입니다.", number="3", comments=1),
+        grid_post("비밀글입니다.", number="2"),
+        grid_post("예시 질문", bwid="11", number="1", comments=2),
+    ), BoardType.QNA)
+
+    assert [p.title for p in posts] == ["비밀글입니다.", "비밀글입니다.", "예시 질문"]
+    assert [p.is_answered for p in posts] == [True, False, True]
+    assert [p.is_secret for p in posts] == [True, True, False]
+    assert [p.url == "" for p in posts] == [True, True, False]
+
+
+def test_parse_grid_with_an_extra_column():
+    """Six columns with a header must follow the header, not the old six-column Q&A guess."""
+    html = grid_list(grid_post("분류 있는 글", bwid="9")).replace(
+        '<div class="grid-cell grid-cell-subject">', '<div class="grid-cell grid-cell-category">분류</div><div class="grid-cell grid-cell-subject">'
+    )
+    posts = _parse(html)
+    assert [(p.bwid, p.title, p.author) for p in posts] == [("9", "분류 있는 글", "예시교수")]
+
+
+@pytest.mark.parametrize("html", [
+    grid_list(EMPTY_ROW),
+    """<table class="ubboard_table"><thead><tr><th>번호</th><th>제목</th></tr></thead>
+       <tbody><tr><td colspan="2">등록된 게시글이 없습니다.</td></tr></tbody></table>""",
+], ids=["grid", "table"])
+def test_board_that_says_it_is_empty_has_no_posts(html: str):
+    assert _parse(html) == []
+
+
+@pytest.mark.parametrize("html", [
+    "",
+    "<html><body><div class='ubboard'><p>새 화면</p></div></body></html>",
+    grid_list(),
+    grid_list('<div class="grid-row"><div class="grid-cell">모르는 칸</div></div>'),
+    "<table class='ubboard_table'><thead><tr><th>번호</th><th>제목</th></tr></thead></table>",
+    "<table class='minicalendar'><tr><th>월</th><th>화</th></tr><tr><td>1</td><td>2</td></tr></table>",
+], ids=["blank", "new-layout", "no-rows", "unknown-row", "table-no-rows", "unrelated-table"])
+def test_unrecognised_board_list_is_an_error_not_an_empty_board(html: str):
+    with pytest.raises(BoardCollectionError):
+        _parse(html)
+
+
+def test_pinned_posts_survive_an_empty_marker_below_them():
+    posts = _parse(grid_list(grid_post("고정 안내", bwid="21", pinned=True), EMPTY_ROW))
+    assert [p.title for p in posts] == ["고정 안내"]
