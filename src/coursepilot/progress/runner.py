@@ -48,7 +48,12 @@ from coursepilot.scraper.lecture_parser import (
     parse_ublogs_completion,
 )
 from coursepilot.scraper.material_parser import parse_materials_from_course_sections
-from coursepilot.scraper.course_sections import needs_section_view, sections_url, validate_activity_coverage
+from coursepilot.scraper.course_sections import (
+    needs_section_view,
+    other_activity_titles,
+    sections_url,
+    validate_activity_coverage,
+)
 from coursepilot.scraper.models import (
     AssessmentType,
     AttendanceStatus,
@@ -206,7 +211,7 @@ def _collect_single_course_progress(
     ublogs_url = f"{base_lms_url}/report/ublogs/completion.php?id={course.course_id}"
     try:
         ub_rows = parse_ublogs_completion(fetch_lms_page(client, ublogs_url))
-        lectures = merge_ublogs_completion(lectures, ub_rows)
+        lectures = merge_ublogs_completion(lectures, ub_rows, other_titles=other_activity_titles(course_html, course))
     except AuthenticationError:
         raise
     except Exception as e:

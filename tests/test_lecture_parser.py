@@ -2,6 +2,7 @@ from datetime import datetime
 from pathlib import Path
 import pytest
 
+from coursepilot.scraper.course_sections import other_activity_titles
 from coursepilot.scraper.date_parser import KST
 from coursepilot.scraper.lecture_parser import (
     LectureProgress,
@@ -16,6 +17,7 @@ from coursepilot.scraper.lecture_parser import (
     parse_ublogs_completion,
 )
 from coursepilot.scraper.models import AttendanceStatus, CourseItem
+from tests.lms_pages import activity, completion_report, course_page, section
 
 
 @pytest.fixture
@@ -422,3 +424,43 @@ def test_merge_ublogs_completion(course):
 
     assert merged[1].status == AttendanceStatus.INCOMPLETE
     assert merged[1].progress_percent == 0.0
+
+
+def _listed_completion(course, activities: list[str], *rows: tuple[str, ...]) -> list[bool]:
+    """Whether each video of week 5 counts as watched after merging a completion report."""
+    html = course_page(section(5, *activities))
+    merged = merge_ublogs_completion(
+        parse_lectures_from_course_sections(html, course), parse_ublogs_completion(completion_report(*rows)),
+        other_titles=other_activity_titles(html, course),
+    )
+    return [lecture.status == AttendanceStatus.COMPLETED for lecture in merged]
+
+
+def test_report_rows_are_matched_by_module_number_before_the_title(course):
+    """The current theme links every row, and a file often has the title of its video."""
+    activities = [activity("ubfile", 31, "5주차 강의"), activity("vod", 32, "5주차 강의"), activity("vod", 33, "보충 영상")]
+    assert _listed_completion(
+        course, activities, ("5", "5주차 강의", "완료", "ubfile/31"), ("5", "5주차 강의", "미완료", "vod/32"), ("5", "새 제목", "완료", "vod/33"),
+    ) == [False, True]
+
+
+def test_a_linked_row_of_another_activity_never_stands_for_a_video(course):
+    activities = [activity("vod", 32, "5주차 강의")]
+    assert _listed_completion(course, activities, ("5", "5주차 강의", "완료", "feedback/40")) == [False]
+
+
+@pytest.mark.parametrize("rows", [
+    [("5", "5주차 강의자료", "완료"), ("5", "5주차 강의", "미완료")],
+    [("5", "5주차 강의 요약", "완료"), ("5", "5주차 강의", "미완료")],
+    [("5", "5주차 강의 요약", "완료"), ("6", "5주차 강의", "미완료")],
+    [("5", "5주차 강의자료", "완료")],
+    [("5", "다른 자료", "완료")],
+], ids=["material-title", "similar-title", "other-week", "video-missing-similar", "video-missing-same-count"])
+def test_row_without_a_link_prefers_the_exact_title_and_skips_other_activities(course, rows):
+    activities = [activity("ubfile", 31, "5주차 강의자료"), activity("ubfile", 34, "다른 자료"), activity("vod", 32, "5주차 강의 (동영상)")]
+    assert _listed_completion(course, activities, *rows) == [False]
+
+
+def test_row_without_a_link_still_matches_a_slightly_different_title(course):
+    activities = [activity("ubfile", 31, "5주차 강의자료"), activity("vod", 32, "예시 영상")]
+    assert _listed_completion(course, activities, ("5", "예시 영상 (재촬영)", "완료"), ("5", "5주차 강의자료", "미완료")) == [True]

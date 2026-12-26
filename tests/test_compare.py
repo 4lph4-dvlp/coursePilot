@@ -220,8 +220,26 @@ def test_completion_signals_are_kept_apart(tmp_path):
     }
 
 
-def test_combined_values_equal_the_progress_command(tmp_path):
-    world = World(tmp_path, {f"{HOST}/mod/quiz/view.php?id=24": "<html><body></body></html>"})
+def test_a_file_with_the_title_of_the_video_does_not_complete_it(tmp_path):
+    lms = {**_with(activity("ubfile", 22, "5주차 강의", done=True), activity("vod", 21, "5주차 강의"), activity("vod", 25, "5주차 영상")),
+           REPORT: completion_report(("5", "5주차 강의", "완료", "ubfile/22"), ("5", "5주차 강의", "미완료", "vod/21"))}
+    items = _by_key(World(tmp_path, lms).compare())
+    assert [(items[k].completed, items[k].completion.list) for k in ("21", "25")] == [(False, False), (False, None)]
+
+
+def test_a_video_missing_from_the_report_has_no_list_value(tmp_path):
+    video = _by_key(World(tmp_path, {REPORT: completion_report(("5", "예시 자료", "완료"))}).compare())["21"]
+    assert (video.completed, video.completion.list) == (False, None)
+
+
+@pytest.mark.parametrize("report", [
+    PAGES[REPORT],
+    completion_report(("5", "예시 자료", "완료")),
+    completion_report(("5", "예시 자료", "완료", "ubfile/22"), ("5", "예시 영상", "완료", "vod/21")),
+], ids=["listed", "video-missing", "linked"])
+def test_combined_values_equal_the_progress_command(tmp_path, report):
+    lms = {SECTIONS: COURSE.replace("activity-incomplete", ""), REPORT: report, f"{HOST}/mod/quiz/view.php?id=24": "<html><body></body></html>"}
+    world = World(tmp_path, lms)
     compared = {k: (i.type, i.completed, i.due_date, i.start_date, i.is_available, i.url) for k, i in _by_key(world.compare()).items()}
     progress = _collect_single_course_progress(world.client(), world.courses[0], world.settings, now=NOW)
     assert compared == {
@@ -294,6 +312,18 @@ def test_unreadable_page_makes_the_course_an_error(tmp_path, address, missing, a
 def test_unreadable_completion_report_leaves_the_list_signal_unknown(tmp_path):
     video = _by_key(World(tmp_path, {REPORT: 500}).compare())["21"]
     assert (video.completion.course_page, video.completion.list) == (False, None)
+
+
+def test_completion_report_without_rows_says_nothing(tmp_path):
+    """A course that tracks no completion shows the table without rows, which is not a failure."""
+    report = World(tmp_path, {REPORT: completion_report()}).compare()
+    assert (report.status, _by_key(report)["21"].completion.list) == ("success", None)
+
+
+def test_completion_report_whose_rows_cannot_be_read_is_an_error(tmp_path):
+    refused = completion_report().replace("<tbody>", '<tbody><tr><td colspan="4">볼 권한이 없습니다.</td></tr>')
+    report = World(tmp_path, {REPORT: refused}).compare()
+    assert ([c.status for c in report.courses], len(report.items)) == (["error"], 4)
 
 
 def test_no_readable_course_is_an_error(tmp_path):

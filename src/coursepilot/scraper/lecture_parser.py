@@ -1,5 +1,6 @@
 """Lecture video and clip parser with hybrid attendance/progress evaluation."""
 
+from collections.abc import Iterable
 import copy
 from datetime import datetime
 import re
@@ -480,15 +481,22 @@ class UblogsActivityStatus(BaseModel):
     status: str
     completion_time: str | None = None
     is_completed: bool
+    module_id: str | None = None  # from the link that the current theme puts on every activity
+
+
+def _ublogs_table(soup: BeautifulSoup) -> Tag | None:
+    return soup.find("table", class_=re.compile(r"table-learning-student-activity|table-coursemos", re.I))
+
+
+def is_empty_ublogs_report(html: str) -> bool:
+    """Whether the completion report is shown but lists no activity at all."""
+    table = _ublogs_table(BeautifulSoup(html, "lxml"))
+    return table is not None and not table.find("td")
 
 
 def parse_ublogs_completion(html: str) -> list[UblogsActivityStatus]:
     """Parses /report/ublogs/completion.php table into activity completion records."""
-    soup = BeautifulSoup(html, "lxml")
-    table = soup.find(
-        "table",
-        class_=re.compile(r"table-learning-student-activity|table-coursemos", re.I),
-    )
+    table = _ublogs_table(BeautifulSoup(html, "lxml"))
     if not table:
         return []
 
@@ -511,22 +519,25 @@ def parse_ublogs_completion(html: str) -> list[UblogsActivityStatus]:
             if m_w:
                 current_week = int(m_w.group(1))
 
-            act_title = cells[1].get_text(strip=True)
+            title_cell = cells[1]
             stat_text = cells[2].get_text(strip=True)
             comp_time = cells[3].get_text(strip=True) or None
         elif len(cells) == 3:
-            act_title = cells[0].get_text(strip=True)
+            title_cell = cells[0]
             stat_text = cells[1].get_text(strip=True)
             comp_time = cells[2].get_text(strip=True) or None
         elif len(cells) == 2:
-            act_title = cells[0].get_text(strip=True)
+            title_cell = cells[0]
             stat_text = cells[1].get_text(strip=True)
             comp_time = None
         else:
             continue
 
+        act_title = title_cell.get_text(strip=True)
         if not act_title:
             continue
+        link = title_cell.find("a", href=re.compile(r"/mod/\w+/view\.php\?"))
+        module = re.search(r"[?&]id=(\d+)", link["href"]) if link else None
 
         is_completed = "완료" in stat_text and "미완료" not in stat_text
         results.append(
@@ -536,6 +547,7 @@ def parse_ublogs_completion(html: str) -> list[UblogsActivityStatus]:
                 status=stat_text,
                 completion_time=comp_time,
                 is_completed=is_completed,
+                module_id=module.group(1) if module else None,
             )
         )
 
@@ -545,36 +557,39 @@ def parse_ublogs_completion(html: str) -> list[UblogsActivityStatus]:
 def match_ublogs_records(
     lectures: list[LectureItem],
     ublogs_records: list[UblogsActivityStatus],
+    other_titles: Iterable[str] = (),
 ) -> dict[int, UblogsActivityStatus]:
-    """Finds the completion record of each lecture, keyed by the position in `lectures`."""
-    unmatched_records = list(ublogs_records)
+    """Finds the completion record of each lecture, keyed by the position in `lectures`.
 
-    def norm_title(t: str) -> str:
-        t_clean = clean_lecture_title(t)
-        return re.sub(r"\s+", " ", t_clean).strip().lower()
+    The report also lists files, assignments and quizzes. `other_titles` names those activities,
+    so that a record without a link never stands for a video it does not belong to.
+    """
+    def plain(title: str) -> str:
+        return re.sub(r"\s+", " ", title).strip().lower()
 
-    # Step 1: match by exact/normalized title within same week
-    matches: dict[int, UblogsActivityStatus] = {}
-    for lec_idx, lec in enumerate(lectures):
-        lec_norm = norm_title(lec.title)
-        for r_idx, r in enumerate(unmatched_records):
-            r_norm = norm_title(r.activity_title)
-            if r.week_number == lec.week_number and (r_norm == lec_norm or lec_norm in r_norm or r_norm in lec_norm):
-                matches[lec_idx] = r
-                unmatched_records.pop(r_idx)
-                break
+    # Step 1: a linked record belongs to the activity it links to and to no other
+    by_module = {r.module_id: r for r in ublogs_records if r.module_id}
+    matches = {i: by_module[lec.module_id] for i, lec in enumerate(lectures) if lec.module_id in by_module}
+    others = {plain(title) for title in other_titles}
+    unmatched_records = [r for r in ublogs_records if not r.module_id and plain(r.activity_title) not in others]
 
-    # Step 2: match by normalized title across any week
-    for lec_idx, lec in enumerate(lectures):
-        if lec_idx in matches:
-            continue
-        lec_norm = norm_title(lec.title)
-        for r_idx, r in enumerate(unmatched_records):
-            r_norm = norm_title(r.activity_title)
-            if r_norm == lec_norm or lec_norm in r_norm or r_norm in lec_norm:
-                matches[lec_idx] = r
-                unmatched_records.pop(r_idx)
-                break
+    # Step 2: match by title, the same one before a similar one and the same week before any week
+    def same(lecture: str, record: str) -> bool:
+        return lecture == record
+
+    def similar(lecture: str, record: str) -> bool:
+        return lecture in record or record in lecture
+
+    for fits, any_week in ((same, False), (same, True), (similar, False), (similar, True)):
+        for lec_idx, lec in enumerate(lectures):
+            if lec_idx in matches:
+                continue
+            for r_idx, r in enumerate(unmatched_records):
+                if (any_week or r.week_number == lec.week_number) and fits(
+                    plain(clean_lecture_title(lec.title)), plain(clean_lecture_title(r.activity_title))
+                ):
+                    matches[lec_idx] = unmatched_records.pop(r_idx)
+                    break
 
     # Step 3: fallback to sequential order within same week
     unmatched_lec_by_week: dict[int, list[int]] = {}
@@ -601,13 +616,14 @@ def merge_ublogs_completion(
     lectures: list[LectureItem],
     ublogs_records: list[UblogsActivityStatus],
     now: datetime | None = None,
+    other_titles: Iterable[str] = (),
 ) -> list[LectureItem]:
     """Merges ublogs completion statuses into parsed course home lectures."""
     if not ublogs_records:
         return lectures
 
     merged: list[LectureItem] = []
-    matches = match_ublogs_records(lectures, ublogs_records)
+    matches = match_ublogs_records(lectures, ublogs_records, other_titles)
 
     # Apply matches
     for lec_idx, lec in enumerate(lectures):

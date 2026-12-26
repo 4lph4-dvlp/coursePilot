@@ -19,6 +19,7 @@ from coursepilot.domain.transformer import transform_to_sync_tasks
 from coursepilot.scraper.date_parser import KST
 from coursepilot.scraper.models import AttendanceStatus, CourseItem, LectureItem
 from coursepilot.scraper.navigator import CourseNavigator
+from tests.lms_pages import HOST, activity, completion_report, course_page, section
 
 NOW = datetime(2026, 9, 23, 12, 0, tzinfo=KST)
 
@@ -482,3 +483,14 @@ def test_scrape_course_lxp_home_and_progress_merge(sample_settings):
     t_w6_1 = next(t for t in tasks if "샘플 강의 4-1" in t.raw_title)
     assert t_w6_1.is_overdue is False
 
+
+def test_scrape_course_does_not_complete_a_video_from_a_similar_file(monkeypatch):
+    course = CourseItem(course_id="1", raw_name="예시 과목", clean_name="예시 과목", url=f"{HOST}/course/view.php?id=1")
+    navigator = MagicMock()
+    navigator.navigate_to_course.return_value = course_page(
+        section(5, activity("ubfile", 22, "5주차 강의자료"), activity("vod", 21, "5주차 강의"))
+    )
+    navigator.navigate_progress_page.return_value = completion_report(("5", "5주차 강의자료", "완료"))
+    monkeypatch.setattr(pipeline, "scrape_course_assessments", lambda *_, **__: [])
+    lectures, _ = scrape_course(MagicMock(), course, navigator)
+    assert [lecture.status for lecture in lectures] == [AttendanceStatus.INCOMPLETE]

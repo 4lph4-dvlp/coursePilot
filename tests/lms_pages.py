@@ -74,9 +74,20 @@ NO_QUIZZES = """<html><body id="page-mod-quiz-index"><div id="region-main">
   <div id="notice" class="box py-3 generalbox">이 강좌에는 시험가 없습니다.</div></div></body></html>"""
 
 
-def completion_report(*rows: tuple[str, str, str]) -> str:
-    """Rows of (week, activity title, status)."""
-    body = "".join(f"<tr><td>{week}주</td><td>{title}</td><td>{status}</td><td></td></tr>" for week, title, status in rows)
+def report_row(week: str, title: str, status: str, activity: str = "") -> str:
+    """One activity of the completion report; `activity` such as "vod/21" adds the link of the current theme."""
+    if activity:
+        kind, module_id = activity.split("/")
+        title = (
+            f'<a class="btn-csms-link" href="{HOST}/mod/{kind}/view.php?id={module_id}">'
+            f'<div class="activity-chip"><img alt="" src=""><div class="name">{title}</div></div></a>'
+        )
+    return f'<tr><td>{week}주</td><td class="td-activity">{title}</td><td class="td-status">{status}</td><td></td></tr>'
+
+
+def completion_report(*rows: tuple[str, ...]) -> str:
+    """Rows of (week, activity title, status), or with the activity as a fourth value."""
+    body = "".join(report_row(*row) for row in rows)
     return (
         '<html><body><table class="table table-coursemos table-learning-student-activity"><thead><tr><th>주차</th>'
         f"<th>학습활동명</th><th>완료 상태</th><th>완료 시간</th></tr></thead><tbody>{body}</tbody></table></body></html>"

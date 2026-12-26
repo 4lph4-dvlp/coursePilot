@@ -41,11 +41,13 @@ from coursepilot.scraper.board_parser import extract_board_modules
 from coursepilot.scraper.course_sections import (
     CourseActivity,
     needs_section_view,
+    other_activity_titles,
     parse_course_activities,
     sections_url,
     validate_activity_coverage,
 )
 from coursepilot.scraper.lecture_parser import (
+    is_empty_ublogs_report,
     match_ublogs_records,
     merge_ublogs_completion,
     parse_lectures_from_course_sections,
@@ -176,15 +178,17 @@ class CourseCollector:
         in_report: dict[str | None, bool] = {}
         with self._reading("동영상 완료 보고서"):
             url = f"{self._base_url}/report/ublogs/completion.php?id={self._course.course_id}"
-            records = parse_ublogs_completion(fetch_lms_page(self._client, url))
-            if not records:
+            report = fetch_lms_page(self._client, url)
+            records = parse_ublogs_completion(report)
+            if not records and not is_empty_ublogs_report(report):
                 raise ActivityCollectionError("완료 보고서의 표를 찾지 못했습니다.")
+            others = other_activity_titles(html, self._course)
             in_report = {
                 lectures[i].module_id: record.is_completed
-                for i, record in match_ublogs_records(lectures, records).items()
+                for i, record in match_ublogs_records(lectures, records, others).items()
                 if "완료" in record.status
             }
-            lectures = merge_ublogs_completion(lectures, records, now=self._now)
+            lectures = merge_ublogs_completion(lectures, records, now=self._now, other_titles=others)
         for lecture in lectures:
             self._add(
                 ActivityType.VOD,

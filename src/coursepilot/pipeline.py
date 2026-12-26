@@ -18,6 +18,7 @@ from coursepilot.exceptions import ConfigError
 from coursepilot.report_models import ErrorItem
 from coursepilot.scraper.assessment_parser import scrape_course_assessments
 from coursepilot.scraper.course_list import extract_courses
+from coursepilot.scraper.course_sections import other_activity_titles
 from coursepilot.scraper.lecture_parser import (
     merge_lecture_progress,
     merge_ublogs_completion,
@@ -81,7 +82,9 @@ def scrape_course(
         if "table-learning-student-activity" in progress_html or "완료 상태" in progress_html:
             ublogs_records = parse_ublogs_completion(progress_html)
             if lectures and ublogs_records:
-                lectures = merge_ublogs_completion(lectures, ublogs_records)
+                lectures = merge_ublogs_completion(
+                    lectures, ublogs_records, other_titles=other_activity_titles(home_html, course)
+                )
         else:
             ub_rows = parse_ubcompletion_progress(progress_html)
             if lectures and ub_rows:

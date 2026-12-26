@@ -158,6 +158,11 @@ def parse_course_activities(html: str, course: CourseItem) -> list[CourseActivit
     return results
 
 
+def other_activity_titles(html: str, course: CourseItem) -> list[str]:
+    """Titles of every activity that is not a video."""
+    return [activity.title for activity in parse_course_activities(html, course) if activity.module_type != "vod"]
+
+
 def validate_activity_coverage(html: str, course: CourseItem) -> None:
     """Visible supported activities must not silently disappear from the inventory."""
     soup = BeautifulSoup(html, "lxml")
