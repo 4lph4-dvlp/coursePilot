@@ -11,7 +11,12 @@ import httpx
 
 from coursepilot.config import Settings, get_settings
 from coursepilot.course_mapping import get_abbreviation, load_course_mappings
-from coursepilot.materials.downloader import get_authenticated_httpx_client
+from coursepilot.exceptions import AuthenticationError
+from coursepilot.materials.downloader import (
+    fetch_lms_page,
+    get_authenticated_httpx_client,
+    use_browser_session,
+)
 from coursepilot.player.runner import find_target_course
 from coursepilot.progress.calculator import (
     SectionMeta,
@@ -187,13 +192,9 @@ def _collect_single_course_progress(
     base_lms_url = settings.lms_url.rstrip("/")
 
     # 1. Single-trip course home fetch (D-16-13)
-    resp = client.get(course.url)
-    resp.raise_for_status()
-    course_html = resp.text
+    course_html = fetch_lms_page(client, course.url)
     if needs_section_view(course_html):
-        resp = client.get(sections_url(course.url))
-        resp.raise_for_status()
-        course_html = resp.text
+        course_html = fetch_lms_page(client, sections_url(course.url))
     validate_activity_coverage(course_html, course)
 
     # Extract lectures, materials, sections metadata from course home HTML
@@ -204,10 +205,10 @@ def _collect_single_course_progress(
     # 2. Fetch ublogs completion for video lectures
     ublogs_url = f"{base_lms_url}/report/ublogs/completion.php?id={course.course_id}"
     try:
-        ub_resp = client.get(ublogs_url)
-        if ub_resp.status_code == 200:
-            ub_rows = parse_ublogs_completion(ub_resp.text)
-            lectures = merge_ublogs_completion(lectures, ub_rows)
+        ub_rows = parse_ublogs_completion(fetch_lms_page(client, ublogs_url))
+        lectures = merge_ublogs_completion(lectures, ub_rows)
+    except AuthenticationError:
+        raise
     except Exception as e:
         logger.debug(f"Failed to fetch/merge ubcompletion for course {course.course_id}: {e}")
 
@@ -217,29 +218,23 @@ def _collect_single_course_progress(
 
     assignments = []
     try:
-        asg_resp = client.get(assign_url)
-        asg_resp.raise_for_status()
-        if asg_resp.status_code == 200:
-            assignments = parse_assessment_list(
-                asg_resp.text,
-                course_id=course.course_id,
-                item_type=AssessmentType.ASSIGNMENT,
-                base_url=assign_url,
-            )
+        assignments = parse_assessment_list(
+            fetch_lms_page(client, assign_url),
+            course_id=course.course_id,
+            item_type=AssessmentType.ASSIGNMENT,
+            base_url=assign_url,
+        )
     except Exception as e:
         raise RuntimeError("과제 목록 수집에 실패했습니다.") from e
 
     quizzes = []
     try:
-        quiz_resp = client.get(quiz_url)
-        quiz_resp.raise_for_status()
-        if quiz_resp.status_code == 200:
-            quizzes = parse_assessment_list(
-                quiz_resp.text,
-                course_id=course.course_id,
-                item_type=AssessmentType.QUIZ,
-                base_url=quiz_url,
-            )
+        quizzes = parse_assessment_list(
+            fetch_lms_page(client, quiz_url),
+            course_id=course.course_id,
+            item_type=AssessmentType.QUIZ,
+            base_url=quiz_url,
+        )
     except Exception as e:
         raise RuntimeError("퀴즈 목록 수집에 실패했습니다.") from e
 
@@ -251,11 +246,11 @@ def _collect_single_course_progress(
     for q in quizzes:
         if q.status in (SubmissionStatus.NOT_ATTEMPTED, SubmissionStatus.DRAFT) and q.url and q.is_available:
             try:
-                q_detail_resp = client.get(q.url)
-                if q_detail_resp.status_code == 200:
-                    if is_quiz_attempt_completed(q_detail_resp.text):
-                        q.status = SubmissionStatus.SUBMITTED
-                        q.is_overdue = False
+                if is_quiz_attempt_completed(fetch_lms_page(client, q.url)):
+                    q.status = SubmissionStatus.SUBMITTED
+                    q.is_overdue = False
+            except AuthenticationError:
+                raise
             except Exception as e:
                 logger.debug(f"Failed to verify quiz detail for {q.title}: {e}")
 
@@ -405,6 +400,7 @@ def run_progress_pipeline(
     try:
         with SessionManager(settings=cfg, headful=headful) as sm:
             page = sm.get_authenticated_page()
+            use_browser_session(client, page)
             all_courses = extract_courses(page, cfg.lms_url)
 
             target_courses = all_courses

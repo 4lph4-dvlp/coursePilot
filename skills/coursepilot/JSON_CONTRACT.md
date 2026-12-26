@@ -46,11 +46,15 @@
 }
 ```
 
-종료 코드 `1`은 `status: success`와 `summary.missed_past_count > 0`에서도 나옵니다. 이때는 수집 실패가 아니라 지난 주차 미완료 알림입니다. `partial_success`/`error`, `errors`, 과목별 `status: error`이면 수집 실패를 먼저 설명하세요. 항목이 0개여도 전체 과목의 정상 수집을 확인하기 전에는 완료라고 단정하지 마세요.
+종료 코드 `1`은 `status: success`와 `summary.missed_past_count > 0`에서도 나옵니다. 이때는 수집 실패가 아니라 지난 주차 미완료 알림입니다. `partial_success`/`error`, `errors`, 과목별 `status: error`이면 수집 실패를 먼저 설명하세요. 세션이 끊겨 로그인 화면이 돌아온 과목도 0개가 아니라 `status: error`입니다. 항목이 0개여도 전체 과목의 정상 수집을 확인하기 전에는 완료라고 단정하지 마세요.
 
 ## `board` — 공지와 Q&A 통합
 
 호출: `coursepilot board --json` (전체 과목, 게시판당 최근 3개). `--course`, `--limit N`, `--all`, `--detail`, `--view ID`, `--unread-only`, `--unanswered`, `--my`로 범위를 조정합니다. 목록은 `BoardReport`이며 `schema_version: 1`, `command: "board"`입니다. `summary`는 `total_courses`, `total_notices`, `unread_notices`, `total_questions`, `unanswered_questions`, `my_questions`를 담습니다. `courses`의 `course_id`, `course_name`, `course_abbr`, `notices`, `qna`에서 글을 확인합니다. 글은 `post_id`, `bwid`, `board_id`, `board_type`, `title`, `author`, `created_at`, `hit_count`, `url`, `is_read`, `is_my_question`, `is_answered`, `is_secret`, `summary_preview`, `content`, `attachments`, `replies`를 담습니다. `errors`가 비어 있지 않으면 종료 코드 `1`이며 일부 수집이 실패했습니다. `--view`의 단건 결과는 별도 `BoardPostItem`입니다.
+
+`errors[]`는 `course_id`, `course_name`, `error`(사유)를 담습니다. 게시판 하나만 읽지 못했으면 `board_id`, `--detail`에서 글 하나의 본문을 읽지 못했으면 `board_id`와 `post_id`가 함께 있고, 읽은 나머지 글은 `courses`에 그대로 남습니다. 게시판을 찾지 못했거나(`notices`는 공지 게시판), 로그인 화면이 돌아왔거나, 목록 화면을 해석하지 못한 과목도 `errors`에 들어갑니다. 따라서 `errors`가 비어 있고 글이 0개이면 실제로 글이 없는 것입니다. 단, Q&A 게시판이 없는 과목은 `qna`에서 오류 없이 0개입니다.
+
+`--all`은 게시판의 다음 쪽까지 모두 읽습니다. 한 게시판에서 50쪽을 넘으면 50쪽까지의 글과 함께 `errors`로 알립니다.
 
 정상 예시:
 
@@ -61,7 +65,7 @@
 주의 예시 (`errors`가 있으므로 전체 수집 성공으로 말하지 않음):
 
 ```json
-{"schema_version":1,"command":"board","generated_at":"2026-10-04T12:00:00+09:00","summary":{"total_courses":1,"total_notices":0,"unread_notices":0,"total_questions":0,"unanswered_questions":0,"my_questions":0},"courses":[],"errors":[{"course_id":"example","message":"게시판 수집 실패"}]}
+{"schema_version":1,"command":"board","generated_at":"2026-10-04T12:00:00+09:00","summary":{"total_courses":1,"total_notices":0,"unread_notices":0,"total_questions":0,"unanswered_questions":0,"my_questions":0},"courses":[],"errors":[{"course_id":"example","course_name":"예시 과목","error":"강의실에서 게시판을 찾지 못했습니다."}]}
 ```
 
 ## `notices` — 공지 전용
@@ -77,7 +81,7 @@
 주의 예시 (빈 글 목록이어도 과목 수집 오류가 있음):
 
 ```json
-{"schema_version":1,"command":"notices","generated_at":"2026-10-04T12:00:00+09:00","summary":{"total_courses":1,"total_notices":0,"unread_notices":0,"total_questions":0,"unanswered_questions":0,"my_questions":0},"courses":[],"errors":[{"course_id":"example","message":"수집 실패"}]}
+{"schema_version":1,"command":"notices","generated_at":"2026-10-04T12:00:00+09:00","summary":{"total_courses":1,"total_notices":0,"unread_notices":0,"total_questions":0,"unanswered_questions":0,"my_questions":0},"courses":[],"errors":[{"course_id":"example","course_name":"예시 과목","error":"강의실에서 공지 게시판을 찾지 못했습니다."}]}
 ```
 
 ## `qna` — 질문과 답변
@@ -93,7 +97,7 @@
 주의 예시 (질문이 0개라고 단정할 수 없는 부분 실패):
 
 ```json
-{"schema_version":1,"command":"qna","generated_at":"2026-10-04T12:00:00+09:00","summary":{"total_courses":1,"total_notices":0,"unread_notices":0,"total_questions":0,"unanswered_questions":0,"my_questions":0},"courses":[],"errors":[{"course_id":"example","message":"질문 수집 실패"}]}
+{"schema_version":1,"command":"qna","generated_at":"2026-10-04T12:00:00+09:00","summary":{"total_courses":1,"total_notices":0,"unread_notices":0,"total_questions":0,"unanswered_questions":0,"my_questions":0},"courses":[],"errors":[{"course_id":"example","course_name":"예시 과목","error":"게시판 목록 화면을 해석하지 못했습니다.","board_id":"b2"}]}
 ```
 
 ## `materials` — 학습자료
