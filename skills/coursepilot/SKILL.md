@@ -26,7 +26,7 @@ Repository root: `{{COURSEPILOT_REPO}}`
 항상 다음 형태로 명령을 실행하세요:
 
 ```
-uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|sync|watch|board|notices|qna|materials|download-vod> [options]
+uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|compare|sync|watch|board|notices|qna|materials|download-vod> [options]
 ```
 
 - 항상 CLI를 새로 실행하고 그 실행의 표준출력(stdout) JSON으로만 답변하세요. 현재 작업 폴더에 남아 있는 이전 결과 파일(`*.json` 등)을 답으로 재사용하거나 신뢰하지 마세요.
@@ -61,6 +61,12 @@ uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|
 - “공지”는 `notices --json`, “Q&A”, “질문”, “답변”은 `qna --json`, 게시판 전체 현황은 `board --json`을 실행하세요. 기본값은 전체 수강 과목의 게시판당 최근 3개입니다. 사용자가 범위를 정하면 `--course`, `--limit N`, `--all`을 사용하세요.
 - 과목별로 제목·작성자·작성일·링크를 보여주고, Q&A는 `is_answered`, `is_my_question`, `replies`를 구분하세요. `errors`가 있거나 종료 코드가 `1`이면 누락된 과목/게시판을 먼저 알리세요. 전체 목록을 읽은 것으로 표현하지 마세요.
 - `--view`와 `--detail`은 본문 조회가 필요할 때 사용하세요. `--mark-read`와 `--download-attachments`는 로컬 상태나 파일을 바꾸므로 사용자 요청 범위를 확인하세요.
+
+### LMS와 Scheduler 비교 (읽기 전용)
+
+- “노션에 빠진 과제 있어?”, “LMS랑 노션 비교해줘”는 `compare --json`을 실행하세요. 모든 활동의 Scheduler 등록 상태(`items[].scheduler.state`)와 달라진 제목·마감(`changes`), 게시판 글 목록을 한 번에 돌려주고 아무것도 바꾸지 않습니다. 등록은 `sync` 미리보기와 승인 절차로만 하세요.
+- `courses[].status`가 `error`인 과목은 일부만 읽은 것입니다. 먼저 알리고, 목록에 없는 활동을 없어졌다고 말하지 마세요.
+- `needs_detail`이 `true`인 과제의 본문이 필요할 때만 `--detail-id <key>`를 붙이세요. 그 과제 화면을 열기 때문에 LMS에 열람 기록이 남을 수 있습니다.
 
 ### 자료와 VOD 다운로드
 

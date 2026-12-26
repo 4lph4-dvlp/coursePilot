@@ -13,6 +13,7 @@ from coursepilot.installer import AGENT_SKILL_PATHS
 from coursepilot.report_models import CheckReport, SyncReport
 from coursepilot.progress.models import ProgressReport
 from coursepilot.board.models import BoardReport
+from coursepilot.compare.models import CompareReport
 from coursepilot.materials.models import MaterialsRunResult
 from coursepilot.stream.models import VodDownloadRunResult
 from coursepilot.player.runner import WatchResult
@@ -120,6 +121,28 @@ def test_new_contract_sections_cover_models() -> None:
     fields = set().union(*(_collect_model_field_names(model) for model in models))
     missing = sorted(name for name in fields if f"`{name}`" not in content)
     assert not missing, missing
+
+
+def test_compare_contract_covers_the_model_and_its_examples_validate() -> None:
+    content = CONTRACT_DOC.read_text(encoding="utf-8")
+    section = content.split("## `compare`", 1)[1].split("\n## ", 1)[0]
+    named = section.replace("[]`", "`")  # lists are written as `items[]`
+    missing = sorted(name for name in _collect_model_field_names(CompareReport) if f"`{name}`" not in named)
+    assert not missing, missing
+
+    reports = [CompareReport.model_validate(json.loads(block)) for block in _extract_json_blocks(section)]
+    assert {r.status for r in reports} == {"success", "partial_success", "error"}
+    for report in reports:
+        assert report.summary.item_count == len(report.items) == sum(report.summary.items_by_state.model_dump().values())
+        assert report.summary.post_count == len(report.posts)
+        assert report.summary.error_count == len(report.errors)
+
+
+def test_compare_is_documented_as_read_only_with_the_view_record_warning() -> None:
+    for doc in (README, SKILL_MD, CONTRACT_DOC):
+        content = doc.read_text(encoding="utf-8")
+        assert "compare --json" in content, doc.name
+        assert "--detail-id" in content and "열람 기록" in content, doc.name
 
 
 def test_progress_skill_route_and_failure_guard() -> None:

@@ -59,6 +59,7 @@
 | `python -m coursepilot check` | LMS에 로그인해 미완료 강의/과제 현황을 확인합니다. Notion에는 접근하지 않습니다. |
 | `python -m coursepilot sync` | LMS 현황을 Notion Scheduler에 동기화합니다. 기본값은 **미리보기(dry-run)**이며, 아무것도 기록하지 않습니다. |
 | `python -m coursepilot sync --apply` | 미리보기 대신 실제로 Notion에 생성/수정을 반영합니다. |
+| `python -m coursepilot compare` | LMS의 모든 활동·게시글과 Notion Scheduler를 비교합니다. 읽기 전용입니다. |
 | `python -m coursepilot install-skill --agent <id>` | 이 저장소의 `coursepilot` 스킬을 지정한 에이전트의 사용자 스킬 폴더에 설치합니다. |
 
 공통 옵션:
@@ -77,6 +78,16 @@
 `check`와 `sync`는 영상·자료·과제·퀴즈를 모두 수집합니다. 강의실 요약 대시보드에서는 주차별 목록으로 전환하고 실제 섹션의 주차와 완료 상태를 읽습니다. 활동 링크가 있는데 해석하지 못하면 부분 수집 실패를 보고합니다.
 
 예를 들어 `uv run python -m coursepilot check --course-week "자료구조:5" --course-week "기초전자실험:5" --prepare-by 2026-10-02 --include-completed --json`으로 수업 준비 목록을 점검한 뒤, 같은 옵션으로 `sync --json` 미리보기를 실행할 수 있습니다. 과제 제목의 `W04`를 학기 4주차로 추정하지 않습니다. 무기한 영상도 선택한 주차에 속하면 포함합니다. `--prepare-by`는 LMS 공식 마감이나 기존 사용자 `Plan`·`상태`를 덮어쓰지 않습니다.
+
+### LMS와 Scheduler 비교 (compare)
+
+`uv run python -m coursepilot compare --json`은 영상·자료·과제·퀴즈마다 LMS가 말하는 상태와 Notion Scheduler에 이미 있는 항목을 나란히 보여주고, 모든 게시판의 글 목록을 함께 담습니다. `--json`을 빼면 과목별 개수만 짧은 표로 보여줍니다.
+
+- LMS와 Notion 어느 쪽도 바꾸지 않습니다. 목록 화면만 열기 때문에 하루에 여러 번 실행해도 과제·퀴즈·영상·글에 열람 기록이 남지 않습니다.
+- 마감이 없는 과제는 `needs_detail`로 표시합니다. `--detail-id <LMS 번호>`를 붙이면 그 과제 화면만 열어 설명, 첨부파일, 본문에만 적힌 마감을 더합니다. 이때는 LMS에 열람 기록이 남을 수 있습니다. 과제가 아닌 번호는 열지 않고 오류로 알립니다.
+- Notion이 설정되지 않았거나 응답하지 않으면 LMS 정보는 그대로 주고 등록 상태를 `unavailable`로 표시합니다 (종료 코드 `1`).
+- 영상 시청(`watch`)이 실행 중이면 시작하지 않습니다 (종료 코드 `2`).
+- 기한이 지난 활동이 있다는 이유만으로 종료 코드가 `1`이 되지 않습니다.
 
 ### 종료 코드 (Exit Codes)
 
