@@ -147,7 +147,7 @@
 | `course_id`, `course_name`, `course_abbr` | 과목 |
 | `board_id`, `board_name`, `board_type` | 게시판. `board_type`은 `notice`, `qna`, 그 밖의 `other` |
 | `post_id` | LMS 글 번호. 번호를 보여주지 않는 비밀글은 `null` |
-| `title`, `author`, `created_at`, `url` | 목록에 보이는 값. 웹 주소가 아닌 `url`은 빈 문자열 |
+| `title`, `author`, `created_at`, `url` | 목록에 보이는 값. 목록에 주소가 없거나(번호 없는 비밀글) 웹 주소가 아니면 `url`은 빈 문자열 |
 | `is_secret`, `is_answered` | 비밀글 여부, Q&A의 답변 여부(Q&A가 아니면 `null`) |
 
 “새 글”이나 “7일 이내 마감”은 판단하지 않습니다. 부르는 쪽이 이전 결과나 날짜로 정하세요.
