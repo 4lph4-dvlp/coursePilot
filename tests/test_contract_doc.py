@@ -184,3 +184,19 @@ def test_json_contract_skill_md_points_to_contract() -> None:
     """SKILL.md mentions JSON_CONTRACT.md so agents know where to find the field reference."""
     content = SKILL_MD.read_text(encoding="utf-8")
     assert "JSON_CONTRACT.md" in content
+
+
+def test_contract_names_every_code_of_compare_and_progress():
+    source = REPO_ROOT / "src" / "coursepilot"
+    files = [*(source / "compare").glob("*.py"), source / "progress" / "runner.py"]
+    codes = {code for path in files for code in re.findall(r'"([A-Z]+(?:_[A-Z]+)+)"', path.read_text(encoding="utf-8"))}
+    assert "DETAIL_NOT_FOUND" in codes
+    text = CONTRACT_DOC.read_text(encoding="utf-8")
+    assert sorted(code for code in codes if code not in text) == []
+
+
+def test_docs_do_not_promise_that_the_lms_records_nothing():
+    """Opening a course or a board list is a normal visit, which the LMS may record."""
+    for path in (README, SKILL_MD, CONTRACT_DOC):
+        text = path.read_text(encoding="utf-8")
+        assert "열람 기록이 남지 않습니다" not in text and "강의실이나 게시판을 방문한 기록" in text, path.name

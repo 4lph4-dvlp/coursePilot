@@ -64,8 +64,8 @@ uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|
 
 ### LMS와 Scheduler 비교 (읽기 전용)
 
-- “노션에 빠진 과제 있어?”, “LMS랑 노션 비교해줘”는 `compare --json`을 실행하세요. 모든 활동의 Scheduler 등록 상태(`items[].scheduler.state`)와 달라진 제목·마감(`changes`), 게시판 글 목록을 한 번에 돌려주고 아무것도 바꾸지 않습니다. 등록은 `sync` 미리보기와 승인 절차로만 하세요.
-- `courses[].status`가 `error`인 과목은 일부만 읽은 것입니다. 먼저 알리고, 목록에 없는 활동을 없어졌다고 말하지 마세요.
+- “노션에 빠진 과제 있어?”, “LMS랑 노션 비교해줘”는 `compare --json`을 실행하세요. 모든 활동의 Scheduler 등록 상태(`items[].scheduler.state`)와 달라진 제목·마감(`changes`), 게시판 글 목록을 한 번에 돌려줍니다. 제출하거나 고치는 것은 없고 개별 과제·퀴즈·자료·영상·글도 열지 않지만, LMS에 강의실이나 게시판을 방문한 기록은 남을 수 있습니다. 등록은 `sync` 미리보기와 승인 절차로만 하세요.
+- `courses[].status`가 `error`인 과목은 일부만 읽은 것입니다. 먼저 알리고, 목록에 없는 활동을 없어졌다고 말하지 마세요. `notices`도 함께 전하세요.
 - `needs_detail`이 `true`인 과제의 본문이 필요할 때만 `--detail-id <key>`를 붙이세요. 그 과제 화면을 열기 때문에 LMS에 열람 기록이 남을 수 있습니다.
 
 ### 자료와 VOD 다운로드

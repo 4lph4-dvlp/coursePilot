@@ -1094,7 +1094,7 @@ def progress_command(
         for notice in report.notices:
             out.print(f"[안내] {notice.message}", markup=False, highlight=False)
 
-    if report.status == "error" or report.errors:
+    if report.status != "success" or report.errors:
         ctx.exit(1)
     elif report.summary.missed_past_count > 0:
         ctx.exit(1)
@@ -1111,7 +1111,7 @@ def progress_command(
 def compare_command(
     ctx: click.Context, detail_ids: tuple[int, ...], as_json: bool, relogin: bool, headed: bool
 ) -> None:
-    """LMS 활동·게시글과 Notion Scheduler를 비교합니다 (읽기 전용, 어느 쪽도 바꾸지 않습니다)."""
+    """LMS 활동·게시글과 Notion Scheduler를 비교합니다 (읽기 전용. 제출하거나 고치지 않습니다)."""
     from coursepilot.compare import runner
     from coursepilot.compare.reporter import render_compare_report
 

@@ -196,9 +196,10 @@ def test_cli_progress_exit_codes(mock_pipeline):
 
 
 @patch("coursepilot.cli.run_progress_pipeline")
-def test_table_shows_notices(mock_pipeline):
+def test_unreadable_completion_report_is_shown_and_no_full_success(mock_pipeline):
     report = _sample_report()
+    report.status = "partial_success"
     report.notices = [ReportNotice(code="COMPLETION_REPORT_UNREADABLE", message="[예시] 완료 보고서를 읽지 못했습니다.")]
     mock_pipeline.return_value = report
     result = CliRunner().invoke(cli, ["progress"])
-    assert (result.exit_code, "[안내] [예시] 완료 보고서를 읽지 못했습니다." in result.output) == (0, True)
+    assert (result.exit_code, "[안내] [예시] 완료 보고서를 읽지 못했습니다." in result.output) == (1, True)
