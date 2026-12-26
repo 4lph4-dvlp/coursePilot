@@ -22,6 +22,7 @@ class ExistingPage(BaseModel):
     page_id: str
     title: str
     due_date: datetime | None = None
+    due_date_has_time: bool = True
     priority: TaskPriority | None = None
     memo: str = ""
     status: TaskStatus | str | None = None

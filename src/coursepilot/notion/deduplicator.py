@@ -1,7 +1,8 @@
 """Pure Scheduler action planning with source identity and legacy-title fallback."""
 
 from collections import Counter, defaultdict
-from typing import TypeAlias
+from dataclasses import dataclass
+from typing import Literal, TypeAlias
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -30,6 +31,41 @@ def _memo_source(memo: str) -> str:
     return _source_key(match.group(1)) if match else ""
 
 
+@dataclass(frozen=True)
+class PageMatch:
+    """The existing page of one activity, or the reason why none can be chosen safely."""
+
+    page: ExistingPage | None = None
+    matched_by: Literal["url", "title"] | None = None
+    conflict: Literal["source_identity_conflict", "duplicate_existing_title"] | None = None
+
+
+class PageIndex:
+    """Existing pages by LMS source and by exact title; the source decides before the title."""
+
+    def __init__(self, pages: list[ExistingPage]) -> None:
+        self.by_title: dict[str, list[ExistingPage]] = defaultdict(list)
+        self.by_source: dict[str, list[ExistingPage]] = defaultdict(list)
+        for page in pages:
+            self.by_title[page.title].append(page)
+            source = _memo_source(page.memo)
+            if source:
+                self.by_source[source].append(page)
+
+    def match(self, title: str, source_url: str) -> PageMatch:
+        source = _source_key(source_url)
+        matches = self.by_source.get(source, []) if source else []
+        matched_by: Literal["url", "title"] = "url"
+        if not matches:
+            matches = self.by_title.get(title, [])
+            matched_by = "title"
+            if any(_memo_source(page.memo) and _memo_source(page.memo) != source for page in matches) and source:
+                return PageMatch(conflict="source_identity_conflict")
+        if len(matches) > 1:
+            return PageMatch(conflict="duplicate_existing_title")
+        return PageMatch(matches[0], matched_by) if matches else PageMatch()
+
+
 def plan_sync(
     tasks: list[SyncTask], existing_pages: list[ExistingPage]
 ) -> list[SyncAction]:
@@ -49,13 +85,7 @@ def plan_sync(
         else:
             valid_existing.append(page)
 
-    existing_by_title: dict[str, list[ExistingPage]] = defaultdict(list)
-    existing_by_source: dict[str, list[ExistingPage]] = defaultdict(list)
-    for page in valid_existing:
-        existing_by_title[page.title].append(page)
-        source = _memo_source(page.memo)
-        if source:
-            existing_by_source[source].append(page)
+    index = PageIndex(valid_existing)
     incoming_counts = Counter(task.title for task in tasks)
     incoming_sources = Counter(_source_key(task.source_url) for task in tasks if task.source_url and not task.is_completed)
 
@@ -78,14 +108,11 @@ def plan_sync(
             )
             continue
 
-        matches = existing_by_source.get(source, []) if source else []
-        matched_by_source = bool(matches)
-        if not matches:
-            matches = existing_by_title.get(task.title, [])
-            if any(_memo_source(page.memo) and _memo_source(page.memo) != source for page in matches) and source:
-                actions.append(ErrorAction(task_id=task.id, title=task.title, code="source_identity_conflict", message="같은 제목의 Scheduler 항목이 다른 LMS 활동을 가리킵니다."))
-                continue
-        if len(matches) > 1:
+        match = index.match(task.title, task.source_url)
+        if match.conflict == "source_identity_conflict":
+            actions.append(ErrorAction(task_id=task.id, title=task.title, code="source_identity_conflict", message="같은 제목의 Scheduler 항목이 다른 LMS 활동을 가리킵니다."))
+            continue
+        if match.conflict == "duplicate_existing_title":
             actions.append(
                 ErrorAction(
                     task_id=task.id,
@@ -95,13 +122,14 @@ def plan_sync(
                 )
             )
             continue
-        if not matches:
+        if match.page is None:
             actions.append(CreateAction(task_id=task.id, title=task.title, task=task))
             continue
 
-        existing = matches[0]
+        existing = match.page
+        matched_by_source = match.matched_by == "url"
         if matched_by_source and any(
-            page.page_id != existing.page_id for page in existing_by_title.get(task.title, [])
+            page.page_id != existing.page_id for page in index.by_title.get(task.title, [])
         ):
             actions.append(ErrorAction(task_id=task.id, title=task.title, code="title_collision", message="새 제목을 이미 다른 Scheduler 항목이 사용합니다."))
             continue

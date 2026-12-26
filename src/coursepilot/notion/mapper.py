@@ -88,6 +88,7 @@ def parse_existing_page(page: dict[str, Any]) -> ExistingPage:
         page_id=neutral.page_id,
         title=neutral.title,
         due_date=_parse_date({"start": neutral.due_date} if neutral.due_date else None),
+        due_date_has_time="T" in (neutral.due_date or "T"),
         priority=_parse_priority(neutral.priority),
         memo=neutral.memo,
         status=TaskStatus(neutral.status) if neutral.status else None,

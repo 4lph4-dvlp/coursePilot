@@ -9,7 +9,7 @@ from coursepilot.domain.models import (
     TaskStatus,
     TaskType,
 )
-from coursepilot.notion.deduplicator import plan_sync
+from coursepilot.notion.deduplicator import PageIndex, plan_sync
 from coursepilot.notion.models import (
     CreateAction,
     ErrorAction,
@@ -18,6 +18,7 @@ from coursepilot.notion.models import (
     UpdateAction,
 )
 from coursepilot.scraper.date_parser import KST
+import pytest
 
 
 def _task(
@@ -155,3 +156,24 @@ def test_source_matched_title_change_fails_when_another_page_uses_target_title()
     actions = plan_sync([task], pages)
     assert isinstance(actions[0], ErrorAction)
     assert actions[0].code == "title_collision"
+
+
+_URL = "https://example.invalid/mod/assign/view.php?id={}"
+
+
+def _page(page_id: str, title: str, module_id: int | None = None) -> ExistingPage:
+    return ExistingPage(page_id=page_id, title=title, memo=f"LMS 바로가기: {_URL.format(module_id)}" if module_id else "")
+
+
+@pytest.mark.parametrize(("pages", "page_id", "matched_by", "conflict"), [
+    ([], None, None, None),
+    ([_page("p1", "다른 제목", 7)], "p1", "url", None),
+    ([_page("p1", "[C] 과제")], "p1", "title", None),
+    ([_page("p1", "다른 제목", 7), _page("p2", "[C] 과제")], "p1", "url", None),
+    ([_page("p1", "가", 7), _page("p2", "나", 7)], None, None, "duplicate_existing_title"),
+    ([_page("p1", "[C] 과제"), _page("p2", "[C] 과제")], None, None, "duplicate_existing_title"),
+    ([_page("p1", "[C] 과제", 8)], None, None, "source_identity_conflict"),
+], ids=["none", "url", "title", "url-wins", "two-with-url", "two-with-title", "title-of-another-activity"])
+def test_page_index_finds_the_one_page_of_an_activity(pages, page_id, matched_by, conflict):
+    match = PageIndex(pages).match("[C] 과제", _URL.format(7))
+    assert (match.page and match.page.page_id, match.matched_by, match.conflict) == (page_id, matched_by, conflict)

@@ -110,6 +110,14 @@ class NotionClient:
             raise _coursepilot_error(error) from None
         return [mapper.parse_existing_page(page) for page in pages]
 
+    def query_all_pages(self, data_source_id: str) -> list[ExistingPage]:
+        """Every page in any status, without the recent-or-open filter that sync uses."""
+        try:
+            pages = self._client.query_pages(data_source_id)
+        except SchedulerError as error:
+            raise _coursepilot_error(error) from None
+        return [mapper.parse_existing_page(page) for page in pages]
+
     def create_page(self, data_source_id: str, properties: dict[str, Any]) -> dict[str, Any]:
         try:
             return self._client.create_page(data_source_id, properties)
