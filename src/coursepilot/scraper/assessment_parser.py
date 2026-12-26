@@ -8,6 +8,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup, Tag
 from playwright.sync_api import Page
 
+from coursepilot.exceptions import ActivityCollectionError
 from coursepilot.scraper.date_parser import is_past_deadline, parse_lms_date
 from coursepilot.scraper.models import (
     AssessmentItem,
@@ -19,6 +20,9 @@ from coursepilot.scraper.models import (
 from coursepilot.scraper.navigator import CourseNavigator
 
 logger = logging.getLogger(__name__)
+
+# Moodle's own sentence for an index without activities, not any "...없습니다" such as a missing permission.
+_NO_ACTIVITIES = re.compile(r"이 강좌에는 \S+가 없습니다|there are no .+ in this course", re.I)
 
 
 def parse_assessment_list(
@@ -142,6 +146,7 @@ def parse_assessment_list(
             item_type=item_type,
             title=raw_title,
             status=status,
+            status_known=status != SubmissionStatus.NOT_ATTEMPTED or sub_text not in ("", "-"),
             due_date=due_date,
             raw_due_date=raw_due_date,
             url=link,
@@ -151,6 +156,24 @@ def parse_assessment_list(
         items.append(item)
 
     return items
+
+
+def validate_assessment_index(html: str, items: list[AssessmentItem]) -> None:
+    """Every linked row must be parsed, and a page without rows must say that there are none."""
+    soup = BeautifulSoup(html, "lxml")
+    table = soup.find("table", class_=re.compile(r"generaltable", re.I))
+    if table:
+        linked = {
+            m.group(1)
+            for a in table.find_all("a", href=re.compile(r"view\.php\?"))
+            if (m := re.search(r"[?&]id=(\d+)", a["href"]))
+        }
+        rows = [tr for tr in table.find_all("tr") if tr.find("td") and tr.get_text(strip=True)]
+        if linked <= {item.item_id for item in items} and bool(items) == bool(rows):
+            return
+    elif any(_NO_ACTIVITIES.search(el.get_text()) for el in soup.select("#notice, .alert")):
+        return
+    raise ActivityCollectionError("과제·퀴즈 목록을 해석하지 못했습니다.")
 
 
 def is_quiz_attempt_completed(html: str) -> bool:

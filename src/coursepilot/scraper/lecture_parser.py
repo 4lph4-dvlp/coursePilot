@@ -542,16 +542,11 @@ def parse_ublogs_completion(html: str) -> list[UblogsActivityStatus]:
     return results
 
 
-def merge_ublogs_completion(
+def match_ublogs_records(
     lectures: list[LectureItem],
     ublogs_records: list[UblogsActivityStatus],
-    now: datetime | None = None,
-) -> list[LectureItem]:
-    """Merges ublogs completion statuses into parsed course home lectures."""
-    if not ublogs_records:
-        return lectures
-
-    merged: list[LectureItem] = []
+) -> dict[int, UblogsActivityStatus]:
+    """Finds the completion record of each lecture, keyed by the position in `lectures`."""
     unmatched_records = list(ublogs_records)
 
     def norm_title(t: str) -> str:
@@ -598,6 +593,21 @@ def merge_ublogs_completion(
                 matches[l_idx] = r_item
                 if r_item in unmatched_records:
                     unmatched_records.remove(r_item)
+
+    return matches
+
+
+def merge_ublogs_completion(
+    lectures: list[LectureItem],
+    ublogs_records: list[UblogsActivityStatus],
+    now: datetime | None = None,
+) -> list[LectureItem]:
+    """Merges ublogs completion statuses into parsed course home lectures."""
+    if not ublogs_records:
+        return lectures
+
+    merged: list[LectureItem] = []
+    matches = match_ublogs_records(lectures, ublogs_records)
 
     # Apply matches
     for lec_idx, lec in enumerate(lectures):

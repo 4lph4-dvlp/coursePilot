@@ -25,6 +25,7 @@ class CourseActivity(BaseModel):
     due_date: datetime | None = None
     raw_due_date: str = ""
     is_available: bool = True
+    stated_week: int | None = None  # the week the LMS names, without falling back to the position
 
 
 def sections_url(url: str) -> str:
@@ -54,13 +55,17 @@ def course_sections(soup: BeautifulSoup) -> list:
     return [tag for tag in candidates if not any(id(p) in candidate_ids for p in tag.parents)] or [soup]
 
 
-def section_week(section, index: int) -> int:
+def _named_week(section) -> int | None:
     heading = section.find(class_=re.compile(r"sectionname|section-title", re.I)) or section.find(["h3", "h4", "h5"])
     if heading:
         text = heading.get_text(" ", strip=True)
         match = re.search(r"(\d+)\s*주|week\s*(\d+)", text, re.I)
         if match:
             return int(match.group(1) or match.group(2))
+    return None
+
+
+def _numbered_week(section) -> int | None:
     match = re.search(r"section-(\d+)", section.get("id", ""))
     if match:
         return int(match.group(1))
@@ -70,7 +75,20 @@ def section_week(section, index: int) -> int:
                 return int(section[attr])
         except (TypeError, ValueError):
             pass
+    return None
+
+
+def section_week(section, index: int) -> int:
+    for week in (_named_week(section), _numbered_week(section)):
+        if week is not None:
+            return week
     return index
+
+
+def stated_week(section) -> int | None:
+    """The week the LMS itself gives; section 0 is the course introduction, not a week."""
+    named = _named_week(section)
+    return named if named is not None else _numbered_week(section) or None
 
 
 def parse_course_activities(html: str, course: CourseItem) -> list[CourseActivity]:
@@ -79,6 +97,7 @@ def parse_course_activities(html: str, course: CourseItem) -> list[CourseActivit
     seen: set[str] = set()
     for index, section in enumerate(course_sections(soup)):
         week = section_week(section, index)
+        stated = stated_week(section) if section is not soup else None
         for act in section.select("li.activity"):
             module_type = next((cls.removeprefix("modtype_") for cls in act.get("class", []) if cls.startswith("modtype_")), "")
             if not module_type:
@@ -134,6 +153,7 @@ def parse_course_activities(html: str, course: CourseItem) -> list[CourseActivit
                 title=title, url=urljoin(course.url, link["href"]) if link else urljoin(course.url, f"/mod/{module_type}/view.php?id={module_id}"),
                 is_completed=completed, completion_known=known,
                 start_date=start, due_date=due, raw_due_date=raw_due, is_available=link is not None,
+                stated_week=stated,
             ))
     return results
 

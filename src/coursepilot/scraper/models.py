@@ -80,6 +80,7 @@ class AssessmentItem(BaseModel):
     description_text: str = ""
     attachments: list[AttachmentMeta] = Field(default_factory=list)
     status: SubmissionStatus
+    status_known: bool = False  # the list page shows a submission state or a grade
     due_date: datetime | None = None
     cutoff_date: datetime | None = None
     raw_due_date: str = ""
