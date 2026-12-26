@@ -29,7 +29,7 @@ from coursepilot.domain.transformer import (
 )
 from coursepilot.errors import safe_cli_error
 from coursepilot.exceptions import ActivityCollectionError, BoardCollectionError
-from coursepilot.materials.downloader import fetch_lms_page
+from coursepilot.materials.downloader import fetch_course_page, fetch_lms_page
 from coursepilot.progress.models import ActivityType
 from coursepilot.scraper.assessment_parser import (
     enrich_assessment_detail,
@@ -38,14 +38,7 @@ from coursepilot.scraper.assessment_parser import (
     validate_assessment_index,
 )
 from coursepilot.scraper.board_parser import extract_board_modules
-from coursepilot.scraper.course_sections import (
-    CourseActivity,
-    needs_section_view,
-    other_activity_titles,
-    parse_course_activities,
-    sections_url,
-    validate_activity_coverage,
-)
+from coursepilot.scraper.course_sections import CourseActivity, other_activity_titles, parse_course_activities
 from coursepilot.scraper.lecture_parser import (
     is_empty_ublogs_report,
     match_ublogs_records,
@@ -110,7 +103,7 @@ class CourseCollector:
 
     def collect(self) -> None:
         with self._reading("강의실"):
-            html = self._fetch_course_page()
+            html = fetch_course_page(self._client, self._course)
             self._activities = {a.module_id: a for a in parse_course_activities(html, self._course)}
             self._collect_lectures(html)
             self._collect_materials(html)
@@ -125,15 +118,6 @@ class CourseCollector:
             item_count=len(self.items),
             post_count=len(self.posts),
         )
-
-    def _fetch_course_page(self) -> str:
-        html = fetch_lms_page(self._client, self._course.url)
-        if needs_section_view(html):
-            html = fetch_lms_page(self._client, sections_url(self._course.url))
-        validate_activity_coverage(html, self._course)
-        if not BeautifulSoup(html, "lxml").select_one("li.section, li.course-section, li[id^='section-'], li.activity"):
-            raise ActivityCollectionError("강의실에서 주차 목록을 찾지 못했습니다.")
-        return html
 
     def _add(
         self,

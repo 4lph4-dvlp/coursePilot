@@ -11,8 +11,10 @@ import httpx
 
 from coursepilot.config import Settings, get_settings
 from coursepilot.course_mapping import get_abbreviation, load_course_mappings
-from coursepilot.exceptions import AuthenticationError
+from coursepilot.errors import error_text
+from coursepilot.exceptions import ActivityCollectionError, AuthenticationError
 from coursepilot.materials.downloader import (
+    fetch_course_page,
     fetch_lms_page,
     get_authenticated_httpx_client,
     use_browser_session,
@@ -38,22 +40,19 @@ from coursepilot.scraper.assessment_parser import (
     is_quiz_attempt_completed,
     parse_assessment_list,
     merge_section_assessments,
+    validate_assessment_index,
 )
 from coursepilot.scraper.course_list import extract_courses
 from coursepilot.scraper.date_parser import KST, get_current_kst_time, parse_lms_date
 from coursepilot.scraper.lecture_parser import (
     _parse_week_number,
+    is_empty_ublogs_report,
     merge_ublogs_completion,
     parse_lectures_from_course_sections,
     parse_ublogs_completion,
 )
 from coursepilot.scraper.material_parser import parse_materials_from_course_sections
-from coursepilot.scraper.course_sections import (
-    needs_section_view,
-    other_activity_titles,
-    sections_url,
-    validate_activity_coverage,
-)
+from coursepilot.scraper.course_sections import other_activity_titles
 from coursepilot.scraper.models import (
     AssessmentType,
     AttendanceStatus,
@@ -188,8 +187,12 @@ def _collect_single_course_progress(
     settings: Settings,
     mappings: dict[str, str] | None = None,
     now: datetime | None = None,
+    notices: list[ReportNotice] | None = None,
 ) -> CourseProgress:
-    """Collects all 4 activity types from an LXP course with single-trip home HTML extraction."""
+    """Collects all 4 activity types from an LXP course with single-trip home HTML extraction.
+
+    What could not be read but does not make the course unusable is added to `notices`.
+    """
     current_time = now or get_current_kst_time()
     if current_time.tzinfo is None:
         current_time = current_time.replace(tzinfo=KST)
@@ -197,10 +200,7 @@ def _collect_single_course_progress(
     base_lms_url = settings.lms_url.rstrip("/")
 
     # 1. Single-trip course home fetch (D-16-13)
-    course_html = fetch_lms_page(client, course.url)
-    if needs_section_view(course_html):
-        course_html = fetch_lms_page(client, sections_url(course.url))
-    validate_activity_coverage(course_html, course)
+    course_html = fetch_course_page(client, course)
 
     # Extract lectures, materials, sections metadata from course home HTML
     lectures = parse_lectures_from_course_sections(course_html, course)
@@ -210,12 +210,23 @@ def _collect_single_course_progress(
     # 2. Fetch ublogs completion for video lectures
     ublogs_url = f"{base_lms_url}/report/ublogs/completion.php?id={course.course_id}"
     try:
-        ub_rows = parse_ublogs_completion(fetch_lms_page(client, ublogs_url))
+        report_html = fetch_lms_page(client, ublogs_url)
+        ub_rows = parse_ublogs_completion(report_html)
+        if not ub_rows and not is_empty_ublogs_report(report_html):
+            raise ActivityCollectionError("완료 보고서의 표를 찾지 못했습니다.")
         lectures = merge_ublogs_completion(lectures, ub_rows, other_titles=other_activity_titles(course_html, course))
     except AuthenticationError:
         raise
     except Exception as e:
-        logger.debug(f"Failed to fetch/merge ubcompletion for course {course.course_id}: {e}")
+        logger.debug(f"Failed to fetch/merge ubcompletion for course {course.course_id}: {type(e).__name__}")
+        unknown = sum(not lecture.completion_known for lecture in lectures)
+        if unknown and notices is not None:
+            notices.append(
+                ReportNotice(
+                    code="COMPLETION_REPORT_UNREADABLE",
+                    message=f"{course.clean_name}: 동영상 완료 보고서를 읽지 못해, 강의실에 완료 표시가 없는 영상 {unknown}개는 이미 봤어도 미완료로 나옵니다.",
+                )
+            )
 
     # 3. Fetch assessments (assignments and quizzes)
     assign_url = f"{base_lms_url}/mod/assign/index.php?id={course.course_id}"
@@ -223,23 +234,27 @@ def _collect_single_course_progress(
 
     assignments = []
     try:
+        assign_html = fetch_lms_page(client, assign_url)
         assignments = parse_assessment_list(
-            fetch_lms_page(client, assign_url),
+            assign_html,
             course_id=course.course_id,
             item_type=AssessmentType.ASSIGNMENT,
             base_url=assign_url,
         )
+        validate_assessment_index(assign_html, assignments)
     except Exception as e:
         raise RuntimeError("과제 목록 수집에 실패했습니다.") from e
 
     quizzes = []
     try:
+        quiz_html = fetch_lms_page(client, quiz_url)
         quizzes = parse_assessment_list(
-            fetch_lms_page(client, quiz_url),
+            quiz_html,
             course_id=course.course_id,
             item_type=AssessmentType.QUIZ,
             base_url=quiz_url,
         )
+        validate_assessment_index(quiz_html, quizzes)
     except Exception as e:
         raise RuntimeError("퀴즈 목록 수집에 실패했습니다.") from e
 
@@ -428,7 +443,7 @@ def run_progress_pipeline(
                     progress_callback(f"[{idx+1}/{total_courses}] [{c.clean_name}] 활동 내역 수집 중...")
 
                 try:
-                    cp = _collect_single_course_progress(client, c, cfg, mappings=mappings, now=current_time)
+                    cp = _collect_single_course_progress(client, c, cfg, mappings=mappings, now=current_time, notices=notices)
                     if week_query is not None:
                         cp = calculate_course_progress(
                             course_id=c.course_id,
@@ -440,12 +455,12 @@ def run_progress_pipeline(
                         )
                     course_results.append(cp)
                 except Exception as e:
-                    logger.warning(f"Failed to collect progress for course {c.clean_name}: {e}")
+                    logger.warning(f"Failed to collect progress for course {c.clean_name}: {error_text(e)}")
                     errors.append(
                         ErrorItem(
                             scope="course",
                             code="COLLECTION_FAILED",
-                            message=str(e),
+                            message=error_text(e),
                             course_id=c.course_id,
                             course_name=c.clean_name,
                         )
@@ -467,7 +482,7 @@ def run_progress_pipeline(
                             semester_total=0,
                             activity_breakdown=ActivityBreakdown(),
                             status="error",
-                            error_message=str(e),
+                            error_message=error_text(e),
                         )
                     )
     finally:

@@ -23,6 +23,7 @@ from coursepilot.scraper.material_parser import parse_materials_from_course_sect
 from coursepilot.scraper.models import AttendanceStatus, CourseItem
 from coursepilot.scraper.navigator import CourseNavigator
 from coursepilot.progress.runner import _collect_single_course_progress
+from tests.lms_pages import NO_ASSIGNMENTS, NO_QUIZZES
 
 NOW = datetime(2026, 9, 27, 1, 0, tzinfo=KST)
 # Source module IDs and section weeks from the read-only LMS diagnosis.
@@ -182,6 +183,7 @@ def test_progress_http_uses_sections_and_preserves_all_module_identities(sample_
     def response(url):
         resp = MagicMock(status_code=200)
         resp.text = section_html(BASELINE[cid][1]) if "mode=sections" in url else '<div class="current-activity"></div>' if url == course.url else ""
+        resp.text = {"assign": NO_ASSIGNMENTS, "quiz": NO_QUIZZES}.get(url.split("/index.php")[0].rsplit("/", 1)[-1], resp.text)
         return resp
     client.get.side_effect = response
     result = _collect_single_course_progress(client, course, sample_settings, now=NOW)

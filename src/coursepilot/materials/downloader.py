@@ -10,10 +10,12 @@ from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from coursepilot.auth import is_login_page
 from coursepilot.config import Settings
-from coursepilot.exceptions import AuthenticationError
+from coursepilot.exceptions import ActivityCollectionError, AuthenticationError
 from coursepilot.materials.filename_utils import resolve_filename, sanitize_filename
 from coursepilot.materials.models import MaterialItem
+from coursepilot.scraper.course_sections import needs_section_view, sections_url, validate_activity_coverage
 from coursepilot.scraper.material_parser import extract_pluginfile_url
+from coursepilot.scraper.models import CourseItem
 from coursepilot.session_manager import SessionManager
 
 
@@ -72,6 +74,17 @@ def fetch_lms_page(client: httpx.Client, url: str) -> str:
     if is_login_page(response.text):
         raise AuthenticationError("LMS가 로그인 화면을 돌려주었습니다. --relogin으로 다시 시도하세요.")
     return response.text
+
+
+def fetch_course_page(client: httpx.Client, course: CourseItem) -> str:
+    """Returns the course page that lists the weeks; a page without any week or activity raises."""
+    html = fetch_lms_page(client, course.url)
+    if needs_section_view(html):
+        html = fetch_lms_page(client, sections_url(course.url))
+    validate_activity_coverage(html, course)
+    if not BeautifulSoup(html, "lxml").select_one("li.section, li.course-section, li[id^='section-'], li.activity"):
+        raise ActivityCollectionError("강의실에서 주차 목록을 찾지 못했습니다.")
+    return html
 
 
 def mark_material_viewed(client: httpx.Client, item: MaterialItem) -> bool:

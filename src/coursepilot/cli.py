@@ -1091,6 +1091,8 @@ def progress_command(
             render_detailed_activities(report, out)
         else:
             render_progress_dashboard(report, out, detail=detail)
+        for notice in report.notices:
+            out.print(f"[안내] {notice.message}", markup=False, highlight=False)
 
     if report.status == "error" or report.errors:
         ctx.exit(1)
