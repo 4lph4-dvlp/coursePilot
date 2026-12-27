@@ -16,6 +16,7 @@ from coursepilot.materials.downloader import (
     download_material_via_browser,
     get_authenticated_httpx_client,
     mark_material_viewed,
+    use_browser_session,
 )
 from coursepilot.materials.filename_utils import sanitize_filename
 from coursepilot.materials.models import (
@@ -216,6 +217,8 @@ def run_materials_pipeline(
     try:
         with SessionManager(settings=cfg, headful=headful) as sm:
             page = sm.get_authenticated_page()
+            if client is not None:
+                use_browser_session(client, page)
             courses = extract_courses(page, cfg.lms_url)
 
             if course_query:

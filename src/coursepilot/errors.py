@@ -42,6 +42,7 @@ _UNSUPPORTED_LMS_MESSAGE = (
 )
 _NAV_TIMEOUT_MESSAGE = "LMS 페이지 응답이 지연되어 불러오지 못했습니다. 잠시 후 다시 시도하세요."
 _CONNECTION_MESSAGE = "서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 잠시 후 다시 시도하세요."
+_REDIRECT_LOOP_MESSAGE = "LMS가 페이지를 열지 않고 계속 다른 주소로 돌려보냅니다. 로그인이 만료됐을 수 있으니 --relogin으로 다시 시도하세요."
 _COURSE_ACCESS_MESSAGE = "이 과목 페이지에 접근할 수 없습니다(권한 없음 또는 비공개 과목)."
 _GENERIC_KNOWN_MESSAGE = "작업을 완료하지 못했습니다."
 _GENERIC_UNKNOWN_MESSAGE = "예기치 않은 오류가 발생했습니다."
@@ -98,6 +99,9 @@ def safe_cli_error(
         # Its own message holds the final address, whose query can carry a login ticket.
         code = type(error).__name__
         message = f"서버가 HTTP {error.response.status_code} 오류로 답했습니다."
+    elif isinstance(error, httpx.TooManyRedirects):
+        code = type(error).__name__
+        message = _REDIRECT_LOOP_MESSAGE
     elif isinstance(error, httpx.RequestError):
         code = type(error).__name__
         message = _CONNECTION_MESSAGE

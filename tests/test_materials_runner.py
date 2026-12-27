@@ -1,5 +1,6 @@
 """Unit tests for materials runner module."""
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import httpx
@@ -7,7 +8,7 @@ import pytest
 
 from coursepilot.config import Settings
 from coursepilot.materials.downloader import ViewOnlyMaterialError
-from coursepilot.materials.models import MaterialItem, MaterialStatus
+from coursepilot.materials.models import CourseMaterialsResult, MaterialItem, MaterialStatus
 from coursepilot.materials.runner import (
     process_course_materials,
     resolve_candidate_materials,
@@ -278,3 +279,33 @@ def test_run_materials_pipeline_dry_run(
     assert result.dry_run is True
     assert len(result.courses) == 1
     assert result.courses[0].course_name == "자료구조"
+
+
+@patch("coursepilot.materials.runner.process_course_materials")
+@patch("coursepilot.materials.runner.parse_materials_from_course_sections", return_value=[])
+@patch("coursepilot.materials.runner.extract_courses")
+@patch("coursepilot.materials.runner.CourseNavigator")
+@patch("coursepilot.materials.runner.SessionManager")
+def test_downloads_use_the_session_the_browser_renewed(
+    mock_sm_cls, mock_nav, mock_extract, mock_parse, mock_process, tmp_path: Path, sample_course
+):
+    """The client is built from the cached session; after a new login its old cookies must be replaced."""
+    def cookie(value):
+        return {"name": "MoodleSession", "value": value, "domain": "example.invalid", "path": "/"}
+
+    cache = tmp_path / "session.json"
+    cache.write_text(json.dumps({"cookies": [cookie("expired")]}), encoding="utf-8")
+    settings = Settings(
+        lms_url="https://example.invalid", session_cache_path=cache, download_dir=tmp_path, _env_file=None
+    )
+    page = mock_sm_cls.return_value.__enter__.return_value.get_authenticated_page.return_value
+    page.context.cookies.return_value = [cookie("renewed")]
+    mock_extract.return_value = [sample_course]
+    mock_process.return_value = CourseMaterialsResult(
+        course_id="1", course_name="예시", target_week="1주차", items=[]
+    )
+
+    run_materials_pipeline(settings=settings)
+
+    client = mock_process.call_args.kwargs["client"]
+    assert [c.value for c in client.cookies.jar if c.name == "MoodleSession"] == ["renewed"]

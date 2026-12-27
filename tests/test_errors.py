@@ -108,3 +108,13 @@ def test_http_errors_show_the_status_and_never_the_address():
     assert (item.code, "403" in item.message, SECRET_PW in item.message) == ("HTTPStatusError", True, False)
     item = safe_cli_error(httpx.ConnectError(f"failed: {request.url}", request=request), scope="course")
     assert (item.code, "연결" in item.message, SECRET_PW in item.message) == ("ConnectError", True, False)
+
+
+def test_a_redirect_loop_points_to_relogin_and_not_to_the_network():
+    """The LMS sends an expired session back and forth, which is not a connection problem."""
+    request = httpx.Request("GET", "https://example.invalid/login?ticket=TICKETVALUE")
+    item = safe_cli_error(httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request), scope="course")
+    assert item.code == "TooManyRedirects"
+    assert "--relogin" in item.message
+    assert "인터넷" not in item.message
+    assert "TICKETVALUE" not in item.message
