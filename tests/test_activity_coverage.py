@@ -241,3 +241,19 @@ def test_cli_supported_scope_is_applied_before_reporting_and_sync(monkeypatch, s
     else:
         items = [t for groups in payload["items"].values() for group in groups for t in group["items"]]
         assert all(t["preparation_date"].startswith("2026-10-02") for t in items)
+
+
+def test_due_before_includes_the_midnight_that_ends_the_day(monkeypatch):
+    """An LMS deadline 'until the 9th' is often stored as the 10th 00:00, which still belongs to the 9th."""
+    task = inventory()[0]
+    dates = {
+        "same-day": datetime(2026, 10, 9, 23, 59, 59, tzinfo=KST),
+        "midnight": datetime(2026, 10, 10, 0, 0, tzinfo=KST),
+        "next-day": datetime(2026, 10, 10, 9, 0, tzinfo=KST),
+    }
+    tasks = [task.model_copy(update={"id": name, "title": name, "due_date": due}) for name, due in dates.items()]
+    monkeypatch.setattr("coursepilot.cli._collect_lms_tasks", lambda **kwargs: (MagicMock(is_notion_configured=False), PipelineResult(course_count=1, tasks=tasks)))
+    result = CliRunner().invoke(cli, ["check", "--due-before", "2026-10-09", "--json"])
+    sections = json.loads(result.stdout)["items"].values()
+    titles = [item["title"] for groups in sections for group in groups for item in group["items"]]
+    assert sorted(titles) == ["midnight", "same-day"]

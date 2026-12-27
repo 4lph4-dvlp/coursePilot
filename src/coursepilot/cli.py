@@ -2,7 +2,7 @@
 
 import logging
 import sys
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 import click
 from rich.console import Console
@@ -74,7 +74,7 @@ def _scope_options(command):
     command = click.option("--include-completed", is_flag=True, help="완료 항목도 점검표에 표시합니다 (동기화 시 생성하지 않음).")(command)
     command = click.option("--week", "weeks", type=click.IntRange(min=1), multiple=True, help="포함할 LMS 주차 (여러 번 지정 가능).")(command)
     command = click.option("--course-week", "course_weeks", multiple=True, help="과목별 LMS 주차: '과목명:5' (여러 번 지정 가능).")(command)
-    command = click.option("--due-before", type=click.DateTime(formats=["%Y-%m-%d"]), help="이 날짜 종일까지 마감하는 항목도 포함합니다 (주차 조건과 OR).")(command)
+    command = click.option("--due-before", type=click.DateTime(formats=["%Y-%m-%d"]), help="이 날짜 종일(다음 날 0시 마감 포함)까지 마감하는 항목도 포함합니다 (주차 조건과 OR).")(command)
     command = click.option("--prepare-by", type=click.DateTime(formats=["%Y-%m-%d"]), help="공식 마감을 유지하고 별도 수업 준비 목표일을 기록합니다.")(command)
     return command
 
@@ -82,9 +82,12 @@ def _scope_options(command):
 def _scoped_result(result, weeks, course_weeks, due_before, prepare_by):
     def end_of_day(value):
         return datetime.combine(value.date(), time(23, 59, 59), tzinfo=KST) if value else None
+
+    # A deadline at 00:00 ends the day before it, so it still belongs to the requested day.
+    midnight = datetime.combine(due_before.date() + timedelta(days=1), time(), tzinfo=KST) if due_before else None
     return result.model_copy(update={"tasks": scope_tasks(
         result.tasks, weeks=weeks, course_weeks=course_weeks,
-        due_before=end_of_day(due_before), prepare_by=end_of_day(prepare_by),
+        due_before=midnight, prepare_by=end_of_day(prepare_by),
         courses=result.courses,
     )})
 
