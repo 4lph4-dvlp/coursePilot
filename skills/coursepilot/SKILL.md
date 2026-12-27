@@ -40,11 +40,13 @@ uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|
 
 1. 위 조회 명령을 먼저 실행하세요. `uv` 자체를 찾을 수 없다면 설치 방법을 사용자에게 안내하세요.
 2. 의존성 누락으로 실패한 경우에만 `uv --directory "{{COURSEPILOT_REPO}}" sync --inexact`로 준비한 뒤 조회를 다시 실행하세요. `--inexact`는 개발 환경에 이미 설치된 선택적 도구를 제거하지 않습니다.
-3. Playwright가 Chromium 실행 파일이 없다고 보고할 때에만 `uv --directory "{{COURSEPILOT_REPO}}" run playwright install chromium`을 실행하고 조회를 다시 시도하세요.
+3. Playwright가 Chromium 실행 파일이 없다고 보고할 때에만 `uv --directory "{{COURSEPILOT_REPO}}" run python -m playwright install chromium`을 실행하고 조회를 다시 시도하세요. `python -m` 없이 실행하면 저장소 폴더를 옮기거나 이름을 바꾼 뒤에 `uv trampoline failed to canonicalize script path`로 실패할 수 있습니다.
 4. `~/.coursepilot/.env` 파일은 **존재하는지만** 확인하세요 — 절대 그 내용을 열거나, 출력하거나, 복사하지 마세요.
 5. 학교는 자동 선택되지 않습니다. 도구는 `~/.coursepilot/.env`의 `LMS_URL`을 우선 사용하고, 주소가 없으면 선택적 `LMS_PROFILE`을 적용합니다. 현재 `LMS_PROFILE=kau`는 한국항공대 https://lxp.kau.ac.kr 을 선택합니다. 주소와 프로필이 모두 없으면 사용자가 학교 주소를 직접 설정하도록 안내하세요. 현재 Coursemos 계열만 구현되어 있으며 Canvas, Blackboard 등은 지원한다고 주장하지 마세요.
 6. 종료 코드 `2`에 `ConfigError`가 포함되어 있거나 `.env`가 없다면, 어떤 키를 채워야 하는지만 알려주고(저장소의 `.env.example`을 `~/.coursepilot/.env`로 복사해서 시작하라고 안내) 값은 사용자가 직접 채우게 하세요.
 7. 학번/아이디, LMS 비밀번호, Notion 토큰, 세션 쿠키는 절대 요청, 반복, 저장하지 마세요. 사용자가 대화 중 실수로 비밀 값을 붙여넣더라도 그 값을 다시 출력하지 말고, `.env`로 옮기고 즉시 해당 값을 재발급(로테이션)하라고 안내하세요.
+8. `uv`가 `Distribution not found`와 함께 `notionScheduler` 경로를 찾지 못하면, 별도 저장소인 `notionScheduler`가 이 저장소와 같은 상위 폴더에 그 이름 그대로 있는지 확인하고 사용자에게 알리세요. `pyproject.toml`의 경로를 임의로 바꾸지 마세요.
+9. 오류 메시지가 `--relogin`을 권하면 같은 명령에 `--relogin`을 붙여 한 번만 다시 실행하세요. 대개 로그인 세션이 만료됐을 때 나옵니다. 다만 `AuthenticationError`이면 다시 실행하기 전에 7절을 먼저 따르세요.
 
 ## 4. 학업 현황과 마감 브리핑
 
@@ -126,7 +128,8 @@ uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|
 ### 수업 준비 범위와 목표일
 
 - "이번주/다음주 수업 준비", "10월 2일까지 해야 할 영상·자료"는 공식 마감일만으로 범위를 정하지 마세요. 과목별 LMS 주차와 준비 목표일을 함께 확인하세요.
-- `check`와 `sync` 모두 `--week N`(반복 가능), `--course-week "과목명:N"`(반복 가능), `--due-before YYYY-MM-DD`, `--prepare-by YYYY-MM-DD`, `--include-completed`를 지원합니다.
+- `check`와 `sync` 모두 `--week N`(반복 가능), `--course-week "과목명:N"`(반복 가능), `--due-before YYYY-MM-DD`, `--prepare-by YYYY-MM-DD`, `--include-completed`를 지원합니다. 두 명령에는 `--course`가 없습니다. 과목을 좁히려면 `--course-week`를 쓰세요.
+- "X일까지 해야 할 일"은 `--due-before`에 X를 그대로 넣으세요. 그날 자정, 곧 다음 날 00:00 마감도 포함됩니다.
 - 주차·과목별 주차·마감 조건은 **OR**입니다. 특정 주차만 원하면 마감 조건을 추가하지 마세요. 여러 과목의 주차가 다르면 `--course-week`를 사용하세요. 과목 ID도 가능합니다.
 - 주차는 `week_number`와 LMS 섹션을 기준으로 판별하세요. 제목의 `W04`는 실험 번호일 수 있어 실제 5주차에 배치될 수 있습니다. 과제 마감 날짜에서 학기 주차를 추측하지 마세요.
 - 기본 조회의 전체 학기 목록을 먼저 확인한 뒤 사용자가 요청한 과목별 주차를 같은 CLI 옵션으로 좁히세요. 주차가 불확실하면 `progress --refresh --json`의 `current_week`와 `all_items`를 함께 확인하세요. 불확실한 주차를 임의로 확정하지 마세요.
@@ -151,6 +154,13 @@ uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|
    - 백그라운드 태스크를 시작하자마자, 사용자에게 즉시 안내 메시지를 출력하세요:
      > "💡 **[과목명] [주차]** 미시청 VOD 시청을 백그라운드에서 시작했습니다. 영상 길이만큼 시간이 소요되며, 완료될 때까지 다른 작업을 자유롭게 요청하시거나 진행하실 수 있습니다."
    - 백그라운드 태스크 완료를 위해 루프(busy polling)를 돌지 말고 다른 작업을 진행하거나 대기하세요.
+   - 재생을 시작하기 전에 같은 명령에 `--dry-run --json`을 붙여 대상 영상 수(`total_vods`)와 건너뛸 영상 수(`skipped_vods`)를 먼저 확인하세요.
+   - 마감이나 동기화 목록처럼 범위가 정해진 요청이면 `--week current` 대신 과목과 주차를 명시하세요. `current`는 미시청 영상이 남은 가장 이른 주차를 고르므로 요청 범위를 벗어날 수 있습니다.
+   - 여러 과목은 한 번에 하나씩 시청하세요. 과목마다 백그라운드 태스크를 따로 띄우면 동시에 재생되므로, 명령을 `;`로 이어 태스크 하나로 실행하세요 (`cmd1; cmd2; cmd3`). 출력에는 과목마다 JSON 객체가 하나씩 나오고 종료 코드는 마지막 명령의 것이므로, 과목별 결과를 모두 확인하세요.
+   - 시청을 멈춰 달라고 하면 백그라운드 태스크를 먼저 끝낸 뒤 `watch stop --json`을 실행하세요. 이때 `not_running`이라는 답은 이미 멈췄다는 뜻입니다. `watch stop`만 실행하면 `;`로 이은 다음 과목이 이어서 재생됩니다.
+   - 제한 시간이 있는 포그라운드 실행은 쓰지 마세요. 제한 시간이 끝나면 재생도 함께 끊깁니다.
+   - **Hermes에서는** `terminal(background=true, notify=true, persist_on_release=true)`로 실행하고, 대화를 끝내도 재생이 이어진다고 알려 주세요. `persist_on_release`를 빼면 대화가 끝날 때뿐 아니라 긴 대화를 압축할 때에도 재생이 끊깁니다. 명령에 `&`, `nohup`, `disown`, `setsid`를 넣지 마세요.
+   - **시청 중 상태 확인은 사용자가 물을 때만** 하세요. `watch status --json`을 한 번 실행해 `status`, `progress_percent`, `remaining_seconds`를 알려 주면 됩니다. `watch_state.json`을 직접 읽거나 프로세스를 조회하지 마세요. `status`가 `running`인데 `current_time`이 아직 0이면 영상을 불러오는 중입니다. 재생하던 프로그램이 죽었거나 끝까지 재생하지 못한 영상이 있으면 `status`가 `error`로 나옵니다. 묻지 않았다면 완료 알림을 기다리세요.
 
 2. **옵션 및 파라미터 규칙**:
    - `--course "<과목명>"`: 필수. 과목 전체 이름, 공식 축약명(예: `기초전자실험`, `디시설`, `자구`, `공수2`), 또는 과목 ID.
@@ -182,6 +192,14 @@ uv --directory "{{COURSEPILOT_REPO}}" run python -m coursepilot <check|progress|
 
 - 사용자가 시청을 끝낸 뒤 별도로 "Notion에 완료 처리해줘"라고 요청하면 새 `watch`를 시작하지 마세요. 먼저 `watch sync-notion --course "과목명" --dry-run --json`으로 최근 시청 이력 중 실제 변경할 작업명을 제안하고 승인을 받으세요. 과목이 불분명하면 미리보기 전체 목록으로 대상을 확인하되 적용할 때는 승인된 제목만 `--task-title`로 지정하세요.
 - `sync --apply`는 일정 생성·마감/메모/제목 동기화용이며 시청 완료 상태를 바꾸는 명령이 아닙니다. 승인 후 `watch sync-notion` 결과의 실제 갱신 수와 실패 항목을 보고하세요.
+- `watch --update-notion`의 `notion_updated_count`가 `completed_vods`보다 적으면 `watch sync-notion --dry-run --json`으로 이유를 확인하세요. `unmatched_tasks`는 Scheduler에 없는 영상입니다. `sync`는 LMS에서 이미 끝난 활동을 새로 만들지 않으므로, 사용자에게 알리고 원할 때만 `notionScheduler` 스킬로 기록을 만드세요. `ambiguous_tasks`는 어느 항목인지 사용자에게 물으세요.
+
+### 마감일까지의 모든 활동을 등록하고 완료 상태 맞추기 — 예: "10월 9일까지 할 일 전부 노션에 올리고 끝낸 건 완료로 바꿔줘"
+
+1. 등록: `sync --due-before YYYY-MM-DD --json` 미리보기를 보여주고, 승인받으면 같은 옵션에 `--apply`를 더하세요. 이미 있는 항목은 LMS 주소와 제목으로 찾아 다시 만들지 않습니다. 다만 Notion에서 완료했고 마감이 90일 넘게 지난 항목은 읽지 않으므로, 만들 목록에 그렇게 오래된 마감이 있으면 전에 등록했던 것인지 먼저 물으세요. LMS에서 이미 끝난 활동은 만들지 않습니다. 직접 목록을 비교해 `notionScheduler create`로 하나씩 만들지 마세요. LMS 주소가 빠져 다음 동기화가 같은 활동인지 알아보기 어렵습니다.
+2. 완료 상태: `compare --json`은 학기 전체를 돌려주므로 먼저 `due_date`로 요청한 범위만 고르세요. 그중 `completed`가 `true`이고 `scheduler.state`가 `registered`인데 `scheduler.status`가 `완료`가 아닌 항목이 후보입니다. **과제와 퀴즈는** `completion.list`가 `true`인 것만 후보로 두세요. `false`나 `null`이면 열어 보기만 하고 제출하지 않은 것일 수 있으니 사용자에게 알리고 제출했는지 물으세요. 남은 항목의 제목을 보여주고 승인을 받으세요. 승인받은 항목만 `notionScheduler` 스킬로 `complete --page-id "<scheduler.page_id>"`를 미리 본 뒤 `--apply`로 바꾸세요.
+3. 완료 처리는 LMS에서 Notion 방향으로만 합니다. Notion이 `완료`인데 LMS가 미완료인 항목은 되돌리지 말고 사용자에게 알리세요.
+4. `notionScheduler list`는 옵션 없이도 JSON으로 모든 항목을 돌려줍니다. `--json` 옵션은 없습니다. `--limit`는 결과를 그 수만큼 잘라내므로 전체를 확인할 때는 쓰지 마세요.
 
 ## 7. 문제 해결
 

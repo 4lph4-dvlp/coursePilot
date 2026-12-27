@@ -33,7 +33,7 @@
 2. Playwright의 Chromium 브라우저를 설치합니다.
 
    ```
-   uv run playwright install chromium
+   uv run python -m playwright install chromium
    ```
 
 3. `.env.example`을 `~/.coursepilot/.env`로 복사한 뒤, 아래 키 값을 **직접** 채워 넣으세요. 이 값들은 절대 채팅이나 커밋에 공유하지 마세요.
@@ -72,7 +72,7 @@
 | `--include-completed` | 완료 항목도 점검표에 표시합니다. 동기화에서는 새로 생성하지 않습니다. |
 | `--week N` | 지정한 실제 LMS 주차를 포함합니다. 반복 가능 (`check`/`sync`). |
 | `--course-week "과목명:N"` | 과목별 주차를 지정합니다. 전체 이름·고유한 일부 이름·설정된 약칭·ID, 반복 가능. |
-| `--due-before YYYY-MM-DD` | 지정일 종일까지 마감하는 작업도 포함합니다. 주차 조건과 OR. |
+| `--due-before YYYY-MM-DD` | 지정일 종일(다음 날 0시 마감 포함)까지 마감하는 작업도 포함합니다. 주차 조건과 OR. |
 | `--prepare-by YYYY-MM-DD` | 공식 마감과 별도로 수업 준비 목표를 JSON·Notion 메모에 기록합니다. |
 
 `check`와 `sync`는 영상·자료·과제·퀴즈를 모두 수집합니다. 강의실 요약 대시보드에서는 주차별 목록으로 전환하고 실제 섹션의 주차와 완료 상태를 읽습니다. 활동 링크가 있는데 해석하지 못하면 부분 수집 실패를 보고합니다.

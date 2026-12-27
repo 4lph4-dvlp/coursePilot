@@ -222,7 +222,7 @@
 {"course_id":"example","course_name":"예시 과목","target_week":"1","total_vods":1,"completed_vods":0,"dry_run":true}
 ```
 
-`watch status --json`은 `WatchState`의 `status`, `course_name`, `course_id`, `target_week`, `video_index`, `total_videos`, `current_video_title`, `duration`, `current_time`, `progress_percent`, `remaining_seconds`, `pid`, `updated_at`, `error_message`를 반환합니다. 실행 중인 세션이 없으면 `{"status":"idle"}`입니다. `watch stop --json`은 중단 성공 시 `{"stopped":true,"pid":123}`, 실행 중인 작업이 없으면 `{"stopped":false,"reason":"not_running"}`입니다. `watch scheduler-tasks --json`은 읽기 전용입니다. `watch sync-notion --dry-run --json`은 `dry_run`, `planned_count`, `planned_tasks`, `already_completed_tasks`, `unmatched_tasks`, `ambiguous_tasks`, `synced_count`, `synced_tasks`를 반환합니다. 학업 시청 완료 반영을 미리 보는 명령이며, 일반 개인 Scheduler 작업 필드와 조작은 별도 `notionScheduler` 스킬의 `JSON_CONTRACT.md`를 따르세요.
+`watch status --json`은 `WatchState`의 `status`, `course_name`, `course_id`, `target_week`, `video_index`, `total_videos`, `current_video_title`, `duration`, `current_time`, `progress_percent`, `remaining_seconds`, `pid`, `updated_at`, `error_message`를 반환합니다. 실행 중인 세션이 없으면 `{"status":"idle"}`입니다. 재생하던 프로그램이 끝나기 전에 사라졌거나 끝까지 재생하지 못한 영상이 있으면 `error`와 `error_message`를 돌려줍니다. `completed`는 대상 영상을 모두 끝까지 재생했을 때만 나옵니다. `watch stop --json`은 중단 성공 시 `{"stopped":true,"pid":123}`, 실행 중인 작업이 없으면 `{"stopped":false,"reason":"not_running"}`입니다. `watch scheduler-tasks --json`은 읽기 전용입니다. `watch sync-notion --dry-run --json`은 `dry_run`, `planned_count`, `planned_tasks`, `already_completed_tasks`, `unmatched_tasks`, `ambiguous_tasks`, `synced_count`, `synced_tasks`를 반환합니다. 학업 시청 완료 반영을 미리 보는 명령이며, 일반 개인 Scheduler 작업 필드와 조작은 별도 `notionScheduler` 스킬의 `JSON_CONTRACT.md`를 따르세요.
 
 ## 버전 규칙 (Versioning)
 
@@ -235,7 +235,7 @@
 
 ### 활동 범위와 준비일 (선택적 v1 확장)
 
-`check`/`sync` 공통 옵션: `--week N` 및 `--course-week "과목명:N"`는 반복할 수 있습니다. 과목명은 전체 이름·고유한 일부 이름·설정된 약칭·과목 ID로 식별합니다. `--due-before YYYY-MM-DD`는 KST 종일 마감 기준이며 모든 범위 선택 조건은 OR입니다. `--prepare-by YYYY-MM-DD`는 공식 마감과 별도입니다. `--include-completed` 사용 시 `summary.total_count`는 완료 항목을 포함하는 점검표의 총수입니다.
+`check`/`sync` 공통 옵션: `--week N` 및 `--course-week "과목명:N"`는 반복할 수 있습니다. 과목명은 전체 이름·고유한 일부 이름·설정된 약칭·과목 ID로 식별합니다. `--due-before YYYY-MM-DD`는 KST 종일 마감 기준이고 다음 날 00:00 마감도 그날로 세며 모든 범위 선택 조건은 OR입니다. `--prepare-by YYYY-MM-DD`는 공식 마감과 별도입니다. `--include-completed` 사용 시 `summary.total_count`는 완료 항목을 포함하는 점검표의 총수입니다.
 
 `ReportItem`에 다음 선택 필드가 추가되었습니다. 누락된 경우 기본값을 적용하는 v1 호환 확장입니다.
 
@@ -597,7 +597,7 @@ JSON 계약 v1의 sync 절반 — 생성/수정/건너뜀 계획 (D-13, D-16).
 
 `watch` 명령의 실행 결과 객체입니다 (`src/coursepilot/player/runner.py`).
 
-`watch` 기본 실행은 Notion을 변경하지 않습니다. 사용자가 재생과 완료 처리를 함께 명시한 경우 `watch --update-notion`은 실제 시청 완료된 영상의 매칭된 Scheduler 작업만 갱신합니다. 시청만 요청했다면 `watch sync-notion --dry-run --json`의 `planned_tasks`/`planned_count`로 완료 변경 대상을 확인하고, 승인 후 동일한 제목을 반복 `--task-title`로 지정해 적용합니다. 미리보기는 `dry_run: true`, `synced_count: 0`, 빈 `synced_tasks`를 반환하며 Notion이나 로컬 시청 이력을 수정하지 않습니다. `already_completed_tasks`는 Notion에서 이미 완료된 항목, `unmatched_tasks`는 해당 제목의 Scheduler 페이지가 없는 항목, `ambiguous_tasks`는 동일 제목 페이지가 둘 이상이라 안전하게 제외한 항목입니다. 실제 적용 결과는 `dry_run: false`와 `synced_tasks`/`synced_count`로 확인합니다.
+`watch` 기본 실행은 Notion을 변경하지 않습니다. 사용자가 재생과 완료 처리를 함께 명시한 경우 `watch --update-notion`은 실제 시청 완료된 영상의 매칭된 Scheduler 작업만 갱신합니다. 시청만 요청했다면 `watch sync-notion --dry-run --json`의 `planned_tasks`/`planned_count`로 완료 변경 대상을 확인하고, 승인 후 동일한 제목을 반복 `--task-title`로 지정해 적용합니다. 미리보기는 `dry_run: true`, `synced_count: 0`, 빈 `synced_tasks`를 반환하며 Notion이나 로컬 시청 이력을 수정하지 않습니다. `already_completed_tasks`는 Notion에서 이미 완료된 항목, `unmatched_tasks`는 맞는 Scheduler 페이지가 없는 항목, `ambiguous_tasks`는 맞는 페이지가 둘 이상이거나 같은 제목의 페이지가 다른 LMS 활동을 가리켜 안전하게 제외한 항목입니다. 0.3.0까지의 시청 기록에는 LMS 주소가 없으므로, 제목이 같아도 페이지에 주소가 있으면 여기에 넣습니다. 페이지는 메모의 `LMS 바로가기` 주소로 먼저 찾고, 없으면 똑같은 제목으로 찾습니다. `watch --update-notion`도 같은 규칙을 쓰며, 영상이 끝날 때마다 Scheduler를 새로 읽습니다. 실제 적용 결과는 `dry_run: false`와 `synced_tasks`/`synced_count`로 확인합니다.
 
 `watch scheduler-tasks --json`은 읽기 전용으로 미완료 강의 작업을 `tasks`(각 `title`, `course_abbr`, `week`, `clip`)와 `count`, `ambiguous_tasks`, `read_only: true`로 반환합니다. `watch --task-title`은 생성된 강의 작업명이 정확히 일치하는 미시청 영상만 선택합니다.
 

@@ -164,7 +164,7 @@ wheels = [
 
 [[package]]
 name = "coursepilot"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -198,7 +198,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "lxml", specifier = ">=5.2.0" },
     { name = "m3u8", specifier = ">=6.0.0" },
-    { name = "notionscheduler", editable = "../notion-scheduler" },
+    { name = "notionscheduler", editable = "../notionScheduler" },
     { name = "playwright", specifier = ">=1.42.0" },
     { name = "pydantic", specifier = ">=2.6.0" },
     { name = "pydantic-settings", specifier = ">=2.2.0" },
@@ -577,7 +577,7 @@ wheels = [
 [[package]]
 name = "notionscheduler"
 version = "0.2.0"
-source = { editable = "../notion-scheduler" }
+source = { editable = "../notionScheduler" }
 dependencies = [
     { name = "notion-client" },
     { name = "python-dotenv" },

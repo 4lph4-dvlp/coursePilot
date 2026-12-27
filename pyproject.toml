@@ -1,6 +1,6 @@
 [project]
 name = "coursepilot"
-version = "0.3.0"
+version = "0.3.1"
 description = "University coursework scheduling and activity management assistant"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,7 +32,7 @@ dev = [
 coursepilot = "coursepilot.cli:main"
 
 [tool.uv.sources]
-notionScheduler = { path = "../notion-scheduler", editable = true }
+notionScheduler = { path = "../notionScheduler", editable = true }
 
 [build-system]
 requires = ["hatchling"]
