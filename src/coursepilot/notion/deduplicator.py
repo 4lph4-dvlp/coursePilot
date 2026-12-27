@@ -27,8 +27,13 @@ def _source_key(url: str) -> str:
 
 
 def _memo_source(memo: str) -> str:
+    """The LMS activity that a Scheduler memo names, or an empty text."""
     match = re.search(r"LMS 바로가기:\s*(https?://\S+)", memo)
     return _source_key(match.group(1)) if match else ""
+
+
+def names_lms_activity(page: ExistingPage) -> bool:
+    return bool(_memo_source(page.memo))
 
 
 @dataclass(frozen=True)

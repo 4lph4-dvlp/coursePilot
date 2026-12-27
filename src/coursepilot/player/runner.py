@@ -407,8 +407,17 @@ def watch_course_vods(
                     course_mappings=mappings,
                 )
 
-                # 6. Optionally update Notion status
-                notion_completed = False
+                # 6. Record the video first, so that sync-notion can offer it whatever happens next (D-12-07)
+                record = sm.record_completed_video(
+                    course_id=target_course.course_id,
+                    course_name=target_course.clean_name,
+                    target_week=week_label,
+                    video_title=vod.title,
+                    task_title=task_title,
+                    source_url=vod_url,
+                )
+
+                # 7. Optionally update Notion status
                 if notion_source_id:
                     try:
                         # Read now, because a task may have been added or renamed during playback.
@@ -417,23 +426,12 @@ def watch_course_vods(
                         if match.page:
                             notion_client.mark_task_completed(match.page.page_id)
                             result.notion_updated_count += 1
-                            notion_completed = True
+                            sm.mark_history_notion_synced([record])
                             logger.info(f"Updated Notion task '{task_title}' to '완료'")
                         else:
                             logger.warning(f"No single Notion task for '{task_title}' ({match.conflict or 'not found'})")
                     except Exception as e:
                         logger.warning(f"Failed to update Notion task '{task_title}': {e}")
-
-                # 7. Record completed video to history (D-12-07)
-                sm.record_completed_video(
-                    course_id=target_course.course_id,
-                    course_name=target_course.clean_name,
-                    target_week=week_label,
-                    video_title=vod.title,
-                    task_title=task_title,
-                    notion_completed=notion_completed,
-                    source_url=vod_url,
-                )
 
         return result
 
@@ -451,13 +449,16 @@ def watch_course_vods(
         # Finalize watch state
         final_state = None if dry_run else sm.read_state()
         if final_state and final_state.status != "stopped":
-            if result and result.error_message:
+            error_message = result.error_message if result else None
+            if not error_message and result and result.completed_vods < len(candidate_vods):
+                error_message = f"영상 {len(candidate_vods)}개 중 {result.completed_vods}개만 끝까지 재생했습니다."
+            if error_message:
                 sm.write_state(
                     WatchState(
                         status="error",
                         course_name=target_course.clean_name if target_course else course_query,
                         pid=os.getpid(),
-                        error_message=result.error_message,
+                        error_message=error_message,
                     )
                 )
             elif candidate_vods:

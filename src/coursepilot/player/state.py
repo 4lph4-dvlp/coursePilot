@@ -16,6 +16,17 @@ from coursepilot.player.models import WatchHistoryRecord, WatchState
 logger = logging.getLogger(__name__)
 
 
+def _replace_file(source: Path, target: Path) -> None:
+    """Replaces a file; Windows refuses that while another program has the old one open, so wait a moment."""
+    for _ in range(5):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            time.sleep(0.1)
+    source.replace(target)
+
+
 class WatchStateManager:
     """Manages atomic state tracking, stop signals, and completed watch history."""
 
@@ -38,15 +49,7 @@ class WatchStateManager:
         temp_path = path.with_suffix(".tmp")
         try:
             temp_path.write_text(state.model_dump_json(indent=2), encoding="utf-8")
-            for attempt in range(6):
-                try:
-                    temp_path.replace(path)
-                    break
-                except PermissionError:
-                    # Windows does not replace a file while another program has it open for reading.
-                    if attempt == 5:
-                        raise
-                    time.sleep(0.1)
+            _replace_file(temp_path, path)
         except Exception as e:
             logger.error(f"Failed to write watch state: {e}")
             if temp_path.exists():
@@ -82,7 +85,7 @@ class WatchStateManager:
         task_title: str,
         notion_completed: bool = False,
         source_url: str = "",
-    ) -> None:
+    ) -> WatchHistoryRecord:
         """Appends a completed video playback record to watch_history.json (D-12-07)."""
         history_path = self.get_history_file_path()
         history_path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,12 +115,13 @@ class WatchStateManager:
         temp_path = history_path.with_suffix(".tmp")
         try:
             temp_path.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
-            temp_path.replace(history_path)
+            _replace_file(temp_path, history_path)
             logger.info(f"Recorded completed video to history: {video_title}")
         except Exception as e:
             logger.error(f"Failed to save watch history: {e}")
             if temp_path.exists():
                 temp_path.unlink(missing_ok=True)
+        return new_record
 
     def get_recent_history(
         self,
@@ -151,27 +155,30 @@ class WatchStateManager:
 
         return results
 
-    def mark_history_notion_synced(self, task_titles: list[str]) -> None:
-        """Updates matching records in watch_history.json to notion_completed = True."""
+    def mark_history_notion_synced(self, records: list[WatchHistoryRecord]) -> None:
+        """Marks these videos in watch_history.json as completed in Notion.
+
+        The LMS address is part of the identity, because titles are numbered by position and can move.
+        """
         history_path = self.get_history_file_path()
-        if not history_path.exists() or not task_titles:
+        if not history_path.exists() or not records:
             return
 
-        title_set = set(task_titles)
+        synced = {(record.task_title, record.source_url) for record in records}
         try:
             data = json.loads(history_path.read_text(encoding="utf-8"))
             if not isinstance(data, list):
                 return
             updated = False
             for item in data:
-                if item.get("task_title") in title_set:
+                if (item.get("task_title"), item.get("source_url", "")) in synced:
                     item["notion_completed"] = True
                     updated = True
 
             if updated:
                 temp_path = history_path.with_suffix(".tmp")
                 temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-                temp_path.replace(history_path)
+                _replace_file(temp_path, history_path)
         except Exception as e:
             logger.error(f"Failed to update watch history sync status: {e}")
 

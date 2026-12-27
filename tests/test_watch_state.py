@@ -106,7 +106,7 @@ def test_watch_history_recording_and_sync(tmp_path: Path):
     assert filtered[0].course_name == "디지털시스템설계"
 
     # Mark first task as synced in Notion
-    manager.mark_history_notion_synced(["[기전실] 2주차 1차시 강의 시청"])
+    manager.mark_history_notion_synced(uncompleted[:1])
 
     # Check uncompleted again
     uncompleted_after = manager.get_recent_history(uncompleted_only=True)
@@ -236,3 +236,30 @@ def test_a_state_is_not_lost_while_another_program_reads_the_file(tmp_path: Path
         release.join()
     assert manager.read_state().status == "completed"
     assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to replace a file that is open")
+def test_a_finished_video_is_not_lost_while_another_program_reads_the_history(tmp_path: Path):
+    manager = WatchStateManager(cache_dir=tmp_path)
+    video = {"course_id": "1", "course_name": "예시", "target_week": "1주차", "video_title": "v"}
+    manager.record_completed_video(**video, task_title="첫 영상")
+    reader = manager.get_history_file_path().open(encoding="utf-8")
+    release = threading.Timer(0.15, reader.close)
+    release.start()
+    try:
+        manager.record_completed_video(**video, task_title="둘째 영상")
+    finally:
+        release.join()
+    assert [record.task_title for record in manager.get_recent_history()] == ["첫 영상", "둘째 영상"]
+
+
+def test_marking_one_video_leaves_another_with_the_same_title(tmp_path: Path):
+    """Titles are numbered by position, so a video that is added later can take over a title."""
+    manager = WatchStateManager(cache_dir=tmp_path)
+    for module_id in ("10", "12"):
+        manager.record_completed_video(
+            course_id="1", course_name="예시", target_week="4주차", video_title="v", task_title="4주차 1차시",
+            source_url=f"https://example.invalid/mod/vod/view.php?id={module_id}",
+        )
+    manager.mark_history_notion_synced(manager.get_recent_history()[:1])
+    assert [record.source_url[-2:] for record in manager.get_recent_history()] == ["12"]

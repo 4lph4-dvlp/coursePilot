@@ -12,7 +12,7 @@ from coursepilot.errors import EXIT_FATAL, EXIT_OK, EXIT_PARTIAL, error_text, ex
 from coursepilot.installer import AGENT_SKILL_PATHS, InstallError, install_skill, install_skill_batch
 from coursepilot.notion import NotionSyncEngine
 from coursepilot.notion.client import NotionClient, index_unique_pages_by_title
-from coursepilot.notion.deduplicator import PageIndex
+from coursepilot.notion.deduplicator import PageIndex, names_lms_activity
 from coursepilot.pipeline import PipelineResult, collect_tasks
 from coursepilot.progress.reporter import (
     render_course_matrix,
@@ -619,7 +619,7 @@ def watch_sync_notion_command(
     if task_titles:
         approved_titles = set(task_titles)
         records = [rec for rec in records if rec.task_title in approved_titles]
-    records = list({rec.task_title: rec for rec in records}.values())
+    records = list({(rec.task_title, rec.source_url): rec for rec in records}.values())
 
     if not records:
         if as_json:
@@ -642,19 +642,22 @@ def watch_sync_notion_command(
     already_completed = []
     unmatched = []
     ambiguous = []
+    settled = []
     for rec in records:
         match = index.match(rec.task_title, rec.source_url)
         page = match.page
-        if match.conflict:
+        if page and page.status == TaskStatus.COMPLETED:
+            already_completed.append(rec.task_title)
+            settled.append(rec)
+        elif match.conflict or (page and not rec.source_url and names_lms_activity(page)):
+            # A record of an older version has no address, so its title alone may mean another activity.
             ambiguous.append(rec.task_title)
         elif page is None:
             unmatched.append(rec.task_title)
-        elif page.status == TaskStatus.COMPLETED:
-            already_completed.append(rec.task_title)
         else:
-            planned.append((rec.task_title, page.page_id))
+            planned.append((rec, page.page_id))
 
-    planned_titles = [title for title, _ in planned]
+    planned_titles = [rec.task_title for rec, _ in planned]
     if dry_run:
         preview = {
             "dry_run": True,
@@ -675,15 +678,15 @@ def watch_sync_notion_command(
         return
 
     synced_titles: list[str] = []
-    for title, page_id in planned:
+    for rec, page_id in planned:
         try:
             notion_client.mark_task_completed(page_id)
-            synced_titles.append(title)
+            synced_titles.append(rec.task_title)
+            settled.append(rec)
         except Exception as e:
-            err.print(f"[경고] 작업 '{title}' Notion 완료 갱신 실패: {e}", markup=False, highlight=False)
+            err.print(f"[경고] 작업 '{rec.task_title}' Notion 완료 갱신 실패: {e}", markup=False, highlight=False)
 
-    if synced_titles or already_completed:
-        sm.mark_history_notion_synced(synced_titles + already_completed)
+    sm.mark_history_notion_synced(settled)
 
     if as_json:
         click.echo(json.dumps({"dry_run": False, "planned_count": len(planned_titles), "planned_tasks": planned_titles, "already_completed_tasks": already_completed, "unmatched_tasks": unmatched, "ambiguous_tasks": ambiguous, "synced_count": len(synced_titles), "synced_tasks": synced_titles}, ensure_ascii=False, indent=2))

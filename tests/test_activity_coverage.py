@@ -249,7 +249,7 @@ def test_due_before_includes_the_midnight_that_ends_the_day(monkeypatch):
     dates = {
         "same-day": datetime(2026, 10, 9, 23, 59, 59, tzinfo=KST),
         "midnight": datetime(2026, 10, 10, 0, 0, tzinfo=KST),
-        "next-day": datetime(2026, 10, 10, 9, 0, tzinfo=KST),
+        "after-midnight": datetime(2026, 10, 10, 0, 1, tzinfo=KST),
     }
     tasks = [task.model_copy(update={"id": name, "title": name, "due_date": due}) for name, due in dates.items()]
     monkeypatch.setattr("coursepilot.cli._collect_lms_tasks", lambda **kwargs: (MagicMock(is_notion_configured=False), PipelineResult(course_count=1, tasks=tasks)))
