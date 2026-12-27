@@ -38,7 +38,15 @@ class WatchStateManager:
         temp_path = path.with_suffix(".tmp")
         try:
             temp_path.write_text(state.model_dump_json(indent=2), encoding="utf-8")
-            temp_path.replace(path)
+            for attempt in range(6):
+                try:
+                    temp_path.replace(path)
+                    break
+                except PermissionError:
+                    # Windows does not replace a file while another program has it open for reading.
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.1)
         except Exception as e:
             logger.error(f"Failed to write watch state: {e}")
             if temp_path.exists():
@@ -73,6 +81,7 @@ class WatchStateManager:
         video_title: str,
         task_title: str,
         notion_completed: bool = False,
+        source_url: str = "",
     ) -> None:
         """Appends a completed video playback record to watch_history.json (D-12-07)."""
         history_path = self.get_history_file_path()
@@ -94,6 +103,7 @@ class WatchStateManager:
             target_week=target_week,
             video_title=video_title,
             task_title=task_title,
+            source_url=source_url,
             watched_at=datetime.now(),
             notion_completed=notion_completed,
         )
@@ -234,7 +244,19 @@ class WatchStateManager:
     def is_watch_running(self) -> bool:
         """Whether a watch is really playing now; a crashed watch leaves a stale 'running' behind."""
         state = self.read_state()
-        if not state or state.status != "running" or not self._is_pid_alive(state.pid):
+        return state is not None and state.status == "running" and self._is_playing(state)
+
+    def read_live_state(self) -> WatchState | None:
+        """The recorded state, but a watch whose process is gone is an error instead of 'running'."""
+        state = self.read_state()
+        if state is None or state.status != "running" or self._is_playing(state):
+            return state
+        message = "시청 프로그램이 끝까지 재생하지 못하고 종료되었습니다."
+        return state.model_copy(update={"status": "error", "error_message": message})
+
+    def _is_playing(self, state: WatchState) -> bool:
+        """Whether the process that wrote a 'running' state still exists."""
+        if not self._is_pid_alive(state.pid):
             return False
         started_at = self._process_started_at(state.pid)
         if started_at is None:

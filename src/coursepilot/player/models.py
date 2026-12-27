@@ -56,5 +56,6 @@ class WatchHistoryRecord(BaseModel):
     target_week: str
     video_title: str
     task_title: str
+    source_url: str = ""
     watched_at: datetime = Field(default_factory=datetime.now)
     notion_completed: bool = False

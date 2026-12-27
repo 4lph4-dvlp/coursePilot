@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -206,3 +207,32 @@ def test_a_process_windows_does_not_let_us_open_is_not_our_watch(tmp_path: Path,
     assert manager.is_watch_running() is False
     monkeypatch.setattr("coursepilot.player.state.os.name", "posix")
     assert manager.is_watch_running() is True
+
+
+def test_a_crashed_watch_is_reported_as_an_error(tmp_path: Path):
+    manager = WatchStateManager(cache_dir=tmp_path)
+    assert manager.read_live_state() is None
+
+    manager.write_state(WatchState(status="running", pid=os.getpid(), course_name="예시 과목"))
+    assert manager.read_live_state().status == "running"
+
+    manager.write_state(WatchState(status="running", pid=_exited_pid(), course_name="예시 과목", current_time=42.0))
+    state = manager.read_live_state()
+    assert (state.status, state.course_name, state.current_time) == ("error", "예시 과목", 42.0)
+    assert "종료" in state.error_message
+    assert manager.read_state().status == "running", "reading must not change the file"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to replace a file that is open")
+def test_a_state_is_not_lost_while_another_program_reads_the_file(tmp_path: Path):
+    manager = WatchStateManager(cache_dir=tmp_path)
+    manager.write_state(WatchState(status="running", pid=os.getpid()))
+    reader = manager.get_state_file_path().open(encoding="utf-8")
+    release = threading.Timer(0.15, reader.close)
+    release.start()
+    try:
+        manager.write_state(WatchState(status="completed", pid=os.getpid()))
+    finally:
+        release.join()
+    assert manager.read_state().status == "completed"
+    assert not list(tmp_path.glob("*.tmp"))

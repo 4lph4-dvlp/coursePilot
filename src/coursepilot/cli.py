@@ -12,6 +12,7 @@ from coursepilot.errors import EXIT_FATAL, EXIT_OK, EXIT_PARTIAL, error_text, ex
 from coursepilot.installer import AGENT_SKILL_PATHS, InstallError, install_skill, install_skill_batch
 from coursepilot.notion import NotionSyncEngine
 from coursepilot.notion.client import NotionClient, index_unique_pages_by_title
+from coursepilot.notion.deduplicator import PageIndex
 from coursepilot.pipeline import PipelineResult, collect_tasks
 from coursepilot.progress.reporter import (
     render_course_matrix,
@@ -500,7 +501,7 @@ def watch_status_command(ctx: click.Context, as_json: bool) -> None:
     from coursepilot.player.state import WatchStateManager
 
     sm = WatchStateManager()
-    state = sm.read_state()
+    state = sm.read_live_state()
     out = Console()
 
     if not state or state.status == "idle":
@@ -630,9 +631,7 @@ def watch_sync_notion_command(
     try:
         notion_client = NotionClient(settings=settings)
         target = notion_client.resolve_target()
-        existing_pages, ambiguous_titles = index_unique_pages_by_title(
-            notion_client.query_existing_pages(target.data_source_id)
-        )
+        index = PageIndex(notion_client.query_existing_pages(target.data_source_id))
     except Exception as e:
         err.print(f"[오류] Notion 데이터베이스 연결 실패: {e}", markup=False, highlight=False)
         if as_json:
@@ -644,11 +643,11 @@ def watch_sync_notion_command(
     unmatched = []
     ambiguous = []
     for rec in records:
-        if rec.task_title in ambiguous_titles:
+        match = index.match(rec.task_title, rec.source_url)
+        page = match.page
+        if match.conflict:
             ambiguous.append(rec.task_title)
-            continue
-        page = existing_pages.get(rec.task_title)
-        if page is None:
+        elif page is None:
             unmatched.append(rec.task_title)
         elif page.status == TaskStatus.COMPLETED:
             already_completed.append(rec.task_title)

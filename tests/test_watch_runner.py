@@ -1,6 +1,7 @@
 """Unit and integration tests for watch runner and CLI watch command."""
 
 import json
+import os
 from unittest.mock import MagicMock
 import pytest
 from click.testing import CliRunner
@@ -290,7 +291,7 @@ def test_cli_watch_status_command(monkeypatch, tmp_path):
             current_time=150.0,
             progress_percent=50.0,
             remaining_seconds=150.0,
-            pid=11223,
+            pid=os.getpid(),
         )
     )
 
@@ -303,7 +304,13 @@ def test_cli_watch_status_command(monkeypatch, tmp_path):
     assert res_run_json.exit_code == 0
     data = json.loads(res_run_json.output)
     assert data["status"] == "running"
-    assert data["pid"] == 11223
+    assert data["pid"] == os.getpid()
+
+    # 3. The recorded process is gone
+    monkeypatch.setattr(sm, "_is_pid_alive", lambda pid: False)
+    res_dead = runner.invoke(cli, ["watch", "status", "--json"])
+    assert json.loads(res_dead.output)["status"] == "error"
+    assert "[오류]" in runner.invoke(cli, ["watch", "status"]).output
 
 
 def test_cli_watch_stop_command(monkeypatch, tmp_path):
@@ -388,3 +395,107 @@ def test_cli_watch_sync_notion_command(monkeypatch, tmp_path):
     # History should now be marked as synced
     uncompleted = sm.get_recent_history(uncompleted_only=True)
     assert [rec.task_title for rec in uncompleted] == ["[기전실] 2주차 2차시 강의 시청"]
+
+
+LMS_VOD = "https://lxp.kau.ac.kr/mod/vod/view.php?id="
+
+
+@pytest.fixture
+def watch_one_video(monkeypatch, sample_courses, tmp_path, course_mapping_file):
+    """Plays one invented video to the end and returns the result, the Notion fake and the state manager."""
+    settings = Settings(
+        lms_username="test", lms_password="pwd", notion_token="test_token", notion_database_id="db_id",
+        session_cache_path=tmp_path / "session.json", course_mappings_path=course_mapping_file, _env_file=None,
+    )
+    lecture = LectureItem(
+        course_id="1113", week_number=4, clip_number=1, title="4주차 1차시", full_title="[디시설] 4주차 1차시",
+        link=LMS_VOD + "10", status=AttendanceStatus.INCOMPLETE,
+    )
+    monkeypatch.setattr("coursepilot.player.runner.extract_courses", lambda page, url: sample_courses)
+    monkeypatch.setattr("coursepilot.player.runner.scrape_course", lambda page, course, nav: ([lecture], []))
+
+    def run(pages_after_playback, pages_at_start=()):
+        notion = MagicMock()
+        notion.query_existing_pages.return_value = list(pages_at_start)
+        monkeypatch.setattr("coursepilot.player.runner.NotionClient", lambda settings: notion)
+
+        def play(**kwargs):
+            notion.query_existing_pages.return_value = list(pages_after_playback)
+            return PlaybackProgress(vod_url=kwargs["vod_url"], is_completed=True)
+
+        manager = WatchStateManager(cache_dir=tmp_path)
+        result = watch_course_vods(
+            settings=settings, course_query="디시설", week_query="4", update_notion=True,
+            player=MagicMock(play_vod=play), session_manager=MagicMock(), state_manager=manager,
+        )
+        return result, notion, manager
+
+    return run
+
+
+def _page(page_id, title, module_id=None):
+    memo = f"LMS 바로가기: {LMS_VOD}{module_id}" if module_id else ""
+    return ExistingPage(page_id=page_id, title=title, memo=memo)
+
+
+def test_completion_finds_a_task_that_was_registered_during_playback(watch_one_video):
+    result, notion, _ = watch_one_video([_page("new", "[디시설] 4주차 1차시 강의 시청", "10")])
+    assert result.notion_updated_count == 1
+    notion.mark_task_completed.assert_called_once_with("new")
+
+
+def test_completion_finds_a_renamed_task_by_its_lms_address(watch_one_video):
+    result, notion, manager = watch_one_video([_page("renamed", "내가 고친 제목", "10")])
+    assert result.notion_updated_count == 1
+    notion.mark_task_completed.assert_called_once_with("renamed")
+    assert manager.get_recent_history(uncompleted_only=False)[0].source_url == LMS_VOD + "10"
+
+
+@pytest.mark.parametrize("pages", [
+    [_page("other", "[디시설] 4주차 1차시 강의 시청", "99")],
+    [_page("a", "[디시설] 4주차 1차시 강의 시청"), _page("b", "[디시설] 4주차 1차시 강의 시청")],
+], ids=["another activity", "two pages"])
+def test_completion_never_guesses_between_tasks(watch_one_video, pages):
+    result, notion, manager = watch_one_video(pages)
+    assert (result.completed_vods, result.notion_updated_count) == (1, 0)
+    notion.mark_task_completed.assert_not_called()
+    assert manager.get_recent_history(uncompleted_only=True), "sync-notion must still offer it"
+
+
+@pytest.mark.parametrize("course_query", ["없는 과목", "기초전자실험"], ids=["unknown course", "unreadable course"])
+def test_a_failed_preview_does_not_touch_a_running_watch(sample_courses, monkeypatch, tmp_path, course_query):
+    monkeypatch.setattr("coursepilot.player.runner.extract_courses", lambda page, url: sample_courses)
+    monkeypatch.setattr("coursepilot.player.runner.scrape_course", MagicMock(side_effect=RuntimeError("unreadable")))
+    manager = WatchStateManager(cache_dir=tmp_path)
+    manager.write_state(WatchState(status="running", pid=os.getpid(), course_name="재생 중인 과목"))
+    before = manager.get_state_file_path().read_bytes()
+
+    result = watch_course_vods(
+        settings=Settings(lms_username="t", lms_password="p", _env_file=None), course_query=course_query,
+        dry_run=True, player=MagicMock(), session_manager=MagicMock(), state_manager=manager,
+    )
+    assert result.error_message
+    assert manager.get_state_file_path().read_bytes() == before
+
+
+def test_sync_notion_matches_by_lms_address_first(monkeypatch, tmp_path):
+    manager = WatchStateManager(cache_dir=tmp_path)
+    monkeypatch.setattr("coursepilot.player.state.WatchStateManager", lambda: manager)
+    for title, module_id in (("이름이 바뀐 영상", "10"), ("다른 활동의 제목", "11"), ("주소가 없는 옛 기록", "")):
+        manager.record_completed_video(
+            course_id="1", course_name="예시", target_week="1주차", video_title=title, task_title=title,
+            source_url=LMS_VOD + module_id if module_id else "",
+        )
+    settings = Settings(notion_token="test_token", notion_database_id="db_id", _env_file=None)
+    monkeypatch.setattr("coursepilot.cli.get_settings", lambda: settings)
+    notion = MagicMock()
+    notion.query_existing_pages.return_value = [
+        _page("p1", "내가 고친 제목", "10"), _page("p2", "다른 활동의 제목", "99"), _page("p3", "주소가 없는 옛 기록", "12"),
+    ]
+    monkeypatch.setattr("coursepilot.cli.NotionClient", lambda settings: notion)
+
+    data = json.loads(CliRunner().invoke(cli, ["watch", "sync-notion", "--json"]).output)
+
+    assert data["synced_tasks"] == ["이름이 바뀐 영상", "주소가 없는 옛 기록"]
+    assert data["ambiguous_tasks"] == ["다른 활동의 제목"]
+    assert [call.args for call in notion.mark_task_completed.call_args_list] == [("p1",), ("p3",)]

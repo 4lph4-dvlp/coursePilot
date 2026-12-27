@@ -15,7 +15,8 @@ from coursepilot.config import Settings, resolve_output_dir
 from coursepilot.course_mapping import load_course_mappings
 from coursepilot.domain.models import TaskType
 from coursepilot.domain.naming import format_task_title
-from coursepilot.notion.client import NotionClient, index_unique_pages_by_title
+from coursepilot.notion.client import NotionClient
+from coursepilot.notion.deduplicator import PageIndex
 from coursepilot.pipeline import scrape_course
 from coursepilot.player.models import PlaybackOptions, PlaybackProgress, WatchState
 from coursepilot.player.state import WatchStateManager
@@ -204,14 +205,15 @@ def watch_course_vods(
         if not target_course:
             available = ", ".join(c.clean_name for c in all_courses)
             err_msg = f"과목을 찾을 수 없습니다: '{course_query}' (수강 과목: {available})"
-            sm.write_state(
-                WatchState(
-                    status="error",
-                    course_name=course_query,
-                    pid=os.getpid(),
-                    error_message=err_msg,
+            if not dry_run:
+                sm.write_state(
+                    WatchState(
+                        status="error",
+                        course_name=course_query,
+                        pid=os.getpid(),
+                        error_message=err_msg,
+                    )
                 )
-            )
             return WatchResult(
                 course_id="",
                 course_name=course_query,
@@ -267,16 +269,11 @@ def watch_course_vods(
 
         # 4. Initialize Notion client if requested
         notion_client = None
-        existing_notion_pages = {}
+        notion_source_id = ""
         if update_notion and settings.is_notion_configured:
             try:
                 notion_client = NotionClient(settings=settings)
-                target = notion_client.resolve_target()
-                existing_notion_pages, ambiguous_titles = index_unique_pages_by_title(
-                    notion_client.query_existing_pages(target.data_source_id)
-                )
-                if ambiguous_titles:
-                    logger.warning("Ambiguous Scheduler titles found; their completion updates will be skipped")
+                notion_source_id = notion_client.resolve_target().data_source_id
             except Exception as e:
                 logger.warning(f"Failed to query Notion for status update: {e}")
 
@@ -412,16 +409,20 @@ def watch_course_vods(
 
                 # 6. Optionally update Notion status
                 notion_completed = False
-                if notion_client:
-                    notion_page = existing_notion_pages.get(task_title)
-                    if notion_page:
-                        try:
-                            notion_client.mark_task_completed(notion_page.page_id)
+                if notion_source_id:
+                    try:
+                        # Read now, because a task may have been added or renamed during playback.
+                        pages = notion_client.query_existing_pages(notion_source_id)
+                        match = PageIndex(pages).match(task_title, vod_url)
+                        if match.page:
+                            notion_client.mark_task_completed(match.page.page_id)
                             result.notion_updated_count += 1
                             notion_completed = True
                             logger.info(f"Updated Notion task '{task_title}' to '완료'")
-                        except Exception as e:
-                            logger.warning(f"Failed to update Notion task '{task_title}': {e}")
+                        else:
+                            logger.warning(f"No single Notion task for '{task_title}' ({match.conflict or 'not found'})")
+                    except Exception as e:
+                        logger.warning(f"Failed to update Notion task '{task_title}': {e}")
 
                 # 7. Record completed video to history (D-12-07)
                 sm.record_completed_video(
@@ -431,6 +432,7 @@ def watch_course_vods(
                     video_title=vod.title,
                     task_title=task_title,
                     notion_completed=notion_completed,
+                    source_url=vod_url,
                 )
 
         return result
@@ -447,9 +449,9 @@ def watch_course_vods(
 
     finally:
         # Finalize watch state
-        final_state = sm.read_state()
+        final_state = None if dry_run else sm.read_state()
         if final_state and final_state.status != "stopped":
-            if result.error_message:
+            if result and result.error_message:
                 sm.write_state(
                     WatchState(
                         status="error",
@@ -458,7 +460,7 @@ def watch_course_vods(
                         error_message=result.error_message,
                     )
                 )
-            elif not dry_run and candidate_vods:
+            elif candidate_vods:
                 sm.write_state(
                     WatchState(
                         status="completed",
